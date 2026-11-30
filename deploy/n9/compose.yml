@@ -16,6 +16,7 @@ services:
       retries: 20
 
   app:
+    container_name: opencons
     image: ghcr.io/datadrivenconstruction/openconstructionerp@sha256:08abf4940f1a9e3c9ee6d344fb5486ef72d4d3495944d3fe7fa7dfc196c7e14e
     restart: unless-stopped
     depends_on:
