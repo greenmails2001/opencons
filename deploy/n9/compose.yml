@@ -1,0 +1,59 @@
+name: openconstructionerp
+services:
+  postgres:
+    image: pgduckdb/pgduckdb@sha256:76ccdbf9e352f8e6873c2830343ba3b43ee12dd21b6230db3a7deb586f11fd44
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: oe
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: openestimate
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oe -d openestimate"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    image: ghcr.io/datadrivenconstruction/openconstructionerp@sha256:08abf4940f1a9e3c9ee6d344fb5486ef72d4d3495944d3fe7fa7dfc196c7e14e
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${ORIGIN_BIND:?Set ORIGIN_BIND}:${ORIGIN_PORT:?Set ORIGIN_PORT}:8080"
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      SERVE_FRONTEND: "true"
+      SEED_DEMO: "false"
+      OE_REGISTRATION_MODE: closed
+      OE_DATA_DIR: /data
+      VECTOR_BACKEND: lancedb
+      FRONTEND_URL: ${PUBLIC_URL:?Set PUBLIC_URL}
+      ALLOWED_ORIGINS: ${PUBLIC_URL:?Set PUBLIC_URL}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      OE_DB_HOST: postgres
+      OE_DB_PORT: "5432"
+      OE_DB_USER: oe
+      OE_DB_NAME: openestimate
+      OE_DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      OIDC_ENABLED: ${OIDC_ENABLED:-false}
+      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_SCOPES: openid email profile
+      OIDC_AUTO_CREATE_USERS: "false"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/api/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 180s
+      retries: 5
+    volumes:
+      - app:/data
+
+volumes:
+  postgres:
+  app:
