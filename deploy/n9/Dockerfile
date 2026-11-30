@@ -3,4 +3,4 @@ FROM ${UPSTREAM_IMAGE}
 COPY --chown=oe:oe backend/app/config.py /app/backend/app/config.py
 COPY --chown=oe:oe backend/app/modules/users/router.py backend/app/modules/users/service.py /app/backend/app/modules/users/
 COPY --chown=oe:oe backend/locales/vi.json /app/backend/locales/vi.json
-COPY --chown=oe:oe frontend/dist/ /app/frontend/dist/
+COPY --chown=oe:oe frontend/dist/ /app/backend/app/_frontend_dist/
