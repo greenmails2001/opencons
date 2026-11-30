@@ -17,6 +17,11 @@ OIDC after registering the confidential client in Authelia. Set the exact
 they sign in. Publish the origin only after the connector's source address is
 allowed and all other LAN sources are blocked.
 
+For a connector on a separate host, keep the ERP on loopback. Set
+`ORIGIN_LISTEN` to the private LAN address and port, and `ORIGIN_CONNECTOR` to
+the connector's source IP. Add `-f deploy/n9/origin.compose.yml` after the
+base Compose file to start the LAN proxy, then point ingress to that proxy.
+
 ## Backup and recovery
 
 `backup.py` requires Paramiko and the N9 SSH credential file. It stops the app
