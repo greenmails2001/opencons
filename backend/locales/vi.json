@@ -42,7 +42,16 @@
     "login": "Đăng nhập",
     "logout": "Đăng xuất",
     "email": "Email",
-    "password": "Mật khẩu"
+    "password": "Mật khẩu",
+    "n9_login": "Đăng nhập bằng tài khoản N9",
+    "register_with_email": "Đăng ký bằng email",
+    "awaiting_admin_approval": "Đăng ký đang chờ quản trị viên duyệt. Bạn có thể đăng nhập sau khi được duyệt.",
+    "n9_account": "Tài khoản N9",
+    "n9_linked": "Đã liên kết tài khoản N9.",
+    "n9_link_action": "Liên kết tài khoản N9",
+    "oidc_errors": {
+      "account_not_linked": "Hãy đăng nhập bằng email OpenCons đã được duyệt, rồi liên kết tài khoản N9 trong Cài đặt."
+    }
   },
   "projects": {
     "title": "Dự án",

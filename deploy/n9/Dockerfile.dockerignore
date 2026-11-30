@@ -1,0 +1,13 @@
+**
+!backend/
+!backend/app/
+!backend/app/config.py
+!backend/app/modules/
+!backend/app/modules/users/
+!backend/app/modules/users/router.py
+!backend/app/modules/users/service.py
+!backend/locales/
+!backend/locales/vi.json
+!frontend/
+!frontend/dist/
+!frontend/dist/**

@@ -1090,12 +1090,17 @@ class UserService:
         configuration), it is applied to the user on every login so that group
         membership changes in Keycloak propagate without manual intervention.
         """
-        from sqlalchemy import select
+        from app.modules.users.oidc import oidc_error
 
-        from app.modules.users.models import User
-
-        result = await self.session.execute(select(User).where(User.oidc_sub == oidc_sub))
+        result = await self.session.execute(select(User).where(
+            User.oidc_sub == oidc_sub, User.oidc_issuer == oidc_issuer
+        ))
         user = result.scalar_one_or_none()
+
+        if self.settings.oidc_require_link:
+            if user is None or not user.is_active or user.deleted_at is not None:
+                raise oidc_error(403, "account_not_linked", "Sign in with your approved OpenCons email account and link your N9 account in Settings.")
+            return await self._issue_token_pair(user)
 
         if user is None:
             # Try matching by email
@@ -1144,6 +1149,25 @@ class UserService:
             )
 
         return await self._issue_token_pair(user)
+
+    async def link_oidc(self, user_id: uuid.UUID, issuer: str, subject: str) -> None:
+        """Link a verified identity to the authenticated local user."""
+        from sqlalchemy.exc import IntegrityError
+
+        user = await self.session.scalar(select(User).where(User.id == user_id).with_for_update())
+        if user is None or not user.is_active or user.deleted_at is not None:
+            raise HTTPException(status_code=403, detail="Account is inactive.")
+        if (user.oidc_issuer, user.oidc_sub) == (issuer, subject):
+            return
+        if user.oidc_sub:
+            raise HTTPException(status_code=409, detail="This account already has a linked identity.")
+        try:
+            async with self.session.begin_nested():
+                user.oidc_issuer = issuer
+                user.oidc_sub = subject
+                await self.session.flush()
+        except IntegrityError as exc:
+            raise HTTPException(status_code=409, detail="This identity already belongs to another account.") from exc
 
     async def refresh_tokens(self, refresh_token: str) -> TokenResponse:
         """Issue new token pair from a valid refresh token.

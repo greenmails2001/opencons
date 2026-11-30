@@ -251,6 +251,7 @@ export function LoginPage() {
     authorization_endpoint?: string;
     client_id: string;
     scopes: string;
+    requires_link?: boolean;
   } | null>(null);
   // Hide "Create account" when the server refuses self-registration. Any
   // failure keeps the link: the register page explains a refusal itself.
@@ -950,7 +951,9 @@ export function LoginPage() {
                     window.location.href = `${authorize}?${params}`;
                   }}
                 >
-                  {t('auth.sso_login', { defaultValue: 'Sign in with SSO' })}
+                  {oidcConfig.requires_link
+                    ? t('auth.n9_login', { defaultValue: 'Sign in with N9' })
+                    : t('auth.sso_login', { defaultValue: 'Sign in with SSO' })}
                 </Button>
               </div>
             )}
@@ -959,7 +962,7 @@ export function LoginPage() {
               <div className="mt-4 border-t border-border-light pt-3.5 animate-stagger-in" style={{ animationDelay: '460ms' }}>
                 <p className="text-center text-xs text-content-secondary">
                   {t('auth.no_account', "Don't have an account?")}{' '}
-                  <Link to="/register" className="font-medium text-oe-blue hover:text-oe-blue-hover transition-colors">{t('auth.create_account', 'Create account')}</Link>
+                  <Link to="/register" className="font-medium text-oe-blue hover:text-oe-blue-hover transition-colors">{t('auth.register_with_email', 'Register with email')}</Link>
                 </p>
               </div>
             )}

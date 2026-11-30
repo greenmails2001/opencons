@@ -35,15 +35,23 @@ Endpoints:
     PATCH /{id}                 - Update user (admin only)
 """
 
+import base64
+import hashlib
+import secrets
 import uuid
+from datetime import UTC, datetime, timedelta
+from urllib.parse import urlencode
 from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
+from jwt import PyJWTError
 from pydantic import BaseModel, Field
 
+from app.config import Settings
 from app.core.demo_accounts import DEMO_ACCOUNT_EMAILS
 from app.core.demo_privacy import redact_model
+from app.core.jwt_keys import decode_jwt, encode_jwt
 from app.core.rate_limiter import client_identifier, login_limiter, registration_limiter
 from app.dependencies import (
     CurrentUserId,
@@ -483,6 +491,7 @@ async def oidc_config() -> dict:
         "client_id": s.oidc_client_id,
         "scopes": s.oidc_scopes,
         "pkce": True,
+        "requires_link": s.oidc_require_link,
     }
 
 
@@ -491,32 +500,60 @@ async def oidc_callback(
     request: Request,
     service: UserService = Depends(_get_service),
 ) -> TokenResponse:
-    """Exchange an OIDC authorization code for local JWT tokens.
-
-    The frontend sends the user to the provider with ``state``, ``nonce`` and
-    a PKCE challenge, checks ``state`` on return, and POSTs ``code``,
-    ``code_verifier`` and ``nonce`` here. This endpoint exchanges the code,
-    verifies the ID token (JWKS signature, iss, aud, exp, nonce), reads roles
-    from the configured claims and issues local JWT tokens.
-    """
-    import httpx
-
-    from app.config import get_settings
+    """Exchange a provider code for local session tokens."""
     from app.modules.users import oidc
 
-    s = get_settings()
+    settings = service.settings
+    body = await request.json()
+    claims, userinfo = await _exchange_oidc_code(
+        settings, body.get("code", ""), body.get("redirect_uri", ""),
+        body.get("code_verifier", ""), body.get("nonce", ""),
+    )
+    sub = claims.get("sub")
+    if not isinstance(sub, str) or not sub:
+        raise oidc.oidc_error(400, "missing_claims", "OIDC provider did not return a subject.")
+
+    if settings.oidc_require_link:
+        return await service.oidc_login(
+            oidc_sub=sub, oidc_issuer=claims["iss"], email="", full_name="", auto_create=False,
+        )
+
+    email = (
+        claims.get("email")
+        or userinfo.get("email")
+        or (claims.get("preferred_username") if "@" in str(claims.get("preferred_username", "")) else "")
+    )
+    if not email:
+        raise oidc.oidc_error(400, "missing_claims", "OIDC provider did not return an email.")
+    groups = oidc.extract_groups(settings.oidc_role_claims, claims, userinfo)
+    return await service.oidc_login(
+        oidc_sub=sub,
+        oidc_issuer=settings.oidc_issuer_url,
+        email=email,
+        full_name=claims.get("name") or userinfo.get("name") or claims.get("preferred_username", ""),
+        auto_create=settings.oidc_auto_create_users,
+        role_from_groups=oidc.resolve_role(groups, settings.oidc_group_role_map),
+        default_role=settings.oidc_default_role,
+    )
+
+
+def _oidc_redirect_uri(settings: Settings) -> str:
+    return f"{settings.resolved_frontend_url}/auth/oidc/callback"
+
+
+async def _exchange_oidc_code(
+    s: Settings, code: str, redirect_uri: str, code_verifier: str, nonce: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    import httpx
+
+    from app.modules.users import oidc
+
     if not s.oidc_enabled:
         raise HTTPException(status_code=400, detail="OIDC authentication is not enabled.")
-
-    body = await request.json()
-    code = body.get("code", "")
-    redirect_uri = body.get("redirect_uri", "")
-    code_verifier = body.get("code_verifier", "")
-    nonce = body.get("nonce", "")
-    if not code:
-        raise HTTPException(status_code=400, detail="Authorization code is required.")
-    if not nonce:
-        raise HTTPException(status_code=400, detail="Nonce is required.")
+    if not code or not nonce:
+        raise HTTPException(status_code=400, detail="Authorization code and nonce are required.")
+    if s.oidc_require_link and (redirect_uri != _oidc_redirect_uri(s) or not code_verifier):
+        raise HTTPException(status_code=400, detail="Invalid OIDC callback.")
 
     disc = await oidc.get_discovery(s.oidc_issuer_url)
     form = {
@@ -541,7 +578,7 @@ async def oidc_callback(
                 tokens["id_token"], discovery=disc, client_id=s.oidc_client_id, nonce=nonce
             )
             userinfo: dict = {}
-            if disc.get("userinfo_endpoint") and tokens.get("access_token"):
+            if not s.oidc_require_link and disc.get("userinfo_endpoint") and tokens.get("access_token"):
                 ui_resp = await client.get(
                     disc["userinfo_endpoint"],
                     headers={"Authorization": f"Bearer {tokens['access_token']}"},
@@ -553,29 +590,88 @@ async def oidc_callback(
     except httpx.HTTPError as exc:
         raise oidc.oidc_error(502, "provider_unreachable", "Could not reach OIDC provider.") from exc
 
-    sub = claims.get("sub", "")
-    # Entra may omit "email" for accounts without a mailbox; preferred_username is the UPN.
-    email = (
-        claims.get("email")
-        or userinfo.get("email")
-        or (claims.get("preferred_username") if "@" in str(claims.get("preferred_username", "")) else "")
-    )
-    name = claims.get("name") or userinfo.get("name") or claims.get("preferred_username", "")
-    if not sub or not email:
-        raise oidc.oidc_error(400, "missing_claims", "OIDC provider did not return sub or email.")
+    return claims, userinfo
 
-    groups = oidc.extract_groups(s.oidc_role_claims, claims, userinfo)
-    role_from_groups = oidc.resolve_role(groups, s.oidc_group_role_map)
 
-    return await service.oidc_login(
-        oidc_sub=sub,
-        oidc_issuer=s.oidc_issuer_url,
-        email=email,
-        full_name=name,
-        auto_create=s.oidc_auto_create_users,
-        role_from_groups=role_from_groups,
-        default_role=s.oidc_default_role,
+class OidcLinkCallback(BaseModel):
+    transaction: str = Field(min_length=1, max_length=4096)
+    code: str = Field(min_length=1, max_length=4096)
+    state: str = Field(min_length=1, max_length=128)
+
+
+@router.get("/me/oidc-link/")
+async def oidc_link_status(payload: CurrentUserPayload, service: UserService = Depends(_get_service)):
+    settings = service.settings
+    if not settings.oidc_enabled or not settings.oidc_require_link:
+        return {"enabled": False, "linked": False}
+    user = await service.get_user(uuid.UUID(payload["sub"]))
+    return {"enabled": True, "linked": bool(user.oidc_sub)}
+
+
+@router.post("/me/oidc-link/start/")
+async def start_oidc_link(payload: CurrentUserPayload, service: UserService = Depends(_get_service)):
+    from app.modules.users import oidc
+
+    settings = service.settings
+    if not settings.oidc_enabled or not settings.oidc_require_link or not payload.get("sid"):
+        raise HTTPException(status_code=403, detail="Linking requires an active OpenCons session.")
+
+    discovery = await oidc.get_discovery(settings.oidc_issuer_url)
+    state = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(48)
+    nonce = secrets.token_urlsafe(32)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    transaction = encode_jwt({
+        "type": "oidc_link",
+        "sub": payload["sub"],
+        "sid": payload["sid"],
+        "issuer": settings.oidc_issuer_url,
+        "state": state,
+        "nonce": nonce,
+        "verifier": verifier,
+        "exp": datetime.now(UTC) + timedelta(minutes=10),
+    }, settings)
+    params = urlencode({
+        "client_id": settings.oidc_client_id,
+        "response_type": "code",
+        "scope": settings.oidc_scopes,
+        "redirect_uri": _oidc_redirect_uri(settings),
+        "state": state,
+        "nonce": nonce,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "prompt": "login",
+    })
+    return {"authorization_url": f"{discovery['authorization_endpoint']}?{params}", "transaction": transaction}
+
+
+@router.post("/me/oidc-link/complete/", status_code=204)
+async def complete_oidc_link(
+    body: OidcLinkCallback, payload: CurrentUserPayload, service: UserService = Depends(_get_service)
+):
+    settings = service.settings
+    if not settings.oidc_enabled or not settings.oidc_require_link or not payload.get("sid"):
+        raise HTTPException(status_code=403, detail="Linking requires an active OpenCons session.")
+    try:
+        pending = decode_jwt(body.transaction, settings)
+    except PyJWTError as exc:
+        raise HTTPException(status_code=400, detail="The linking request expired. Start again from Settings.") from exc
+    if (
+        pending.get("type") != "oidc_link"
+        or pending.get("sub") != payload["sub"]
+        or pending.get("sid") != payload["sid"]
+        or pending.get("issuer") != settings.oidc_issuer_url
+        or pending.get("state") != body.state
+    ):
+        raise HTTPException(status_code=400, detail="The linking request does not match this session.")
+    claims, _ = await _exchange_oidc_code(
+        settings, body.code, _oidc_redirect_uri(settings), pending["verifier"], pending["nonce"],
     )
+    subject = claims.get("sub")
+    if not isinstance(subject, str) or not subject or len(subject) > 255:
+        raise HTTPException(status_code=400, detail="OIDC provider did not return a valid subject.")
+    await service.link_oidc(uuid.UUID(payload["sub"]), claims["iss"], subject)
+    return Response(status_code=204)
 
 
 # ── Desktop first-run / bootstrap ───────────────────────────────────────────

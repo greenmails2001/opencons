@@ -224,3 +224,78 @@ async def test_new_user_without_mapping_gets_default_role(session):
     await _service(session).oidc_login(**kw)
     user = (await session.execute(select(User).where(User.oidc_sub == kw["oidc_sub"]))).scalar_one()
     assert user.role == "viewer"
+
+
+@pytest.mark.asyncio
+async def test_explicit_link_retains_role_and_cannot_be_claimed_twice(session):
+    from app.modules.users.schemas import AdminUserCreate
+    from app.modules.users.service import UserService
+
+    settings = _service(session).settings.model_copy(update={"oidc_require_link": True})
+    service = UserService(session, settings)
+    identity = _login_kwargs(auto_create=False, role_from_groups="admin")
+    account = await service.admin_create(AdminUserCreate(
+        email=identity["email"], full_name=identity["full_name"],
+        password=uuid.uuid4().hex + "Aa1!", role="editor",
+    ))
+    with pytest.raises(HTTPException) as exc:
+        await service.oidc_login(**identity)
+    assert exc.value.detail["code"] == "account_not_linked"
+    await service.link_oidc(account.id, identity["oidc_issuer"], identity["oidc_sub"])
+    assert (await service.oidc_login(**identity)).access_token
+    assert account.role == "editor"
+
+    with pytest.raises(HTTPException):
+        await service.oidc_login(**{**identity, "oidc_issuer": DISCOVERY["jwks_uri"]})
+
+    other = _login_kwargs()
+    second = await service.admin_create(AdminUserCreate(
+        email=other["email"], full_name=other["full_name"], password=uuid.uuid4().hex + "Aa1!",
+    ))
+    with pytest.raises(HTTPException) as exc:
+        await service.link_oidc(second.id, identity["oidc_issuer"], identity["oidc_sub"])
+    assert exc.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_link_transaction_is_bound_to_the_current_session(provider, monkeypatch):
+    from types import SimpleNamespace
+    from urllib.parse import parse_qs, urlsplit
+
+    from app.config import get_settings
+    from app.modules.users import router
+
+    settings = get_settings().model_copy(update={
+        "oidc_enabled": True,
+        "oidc_require_link": True,
+        "oidc_issuer_url": ISSUER,
+        "oidc_client_id": CLIENT_ID,
+    })
+    user_id = uuid.uuid4()
+    session = {"sub": str(user_id), "sid": str(uuid.uuid4())}
+    linked = []
+
+    async def exchange(_settings, code, redirect_uri, verifier, nonce):
+        assert code and verifier and nonce
+        assert redirect_uri == router._oidc_redirect_uri(settings)
+        return await _verify(_token(nonce=nonce), nonce), {}
+
+    async def link_oidc(*identity):
+        linked.append(identity)
+
+    monkeypatch.setattr(router, "_exchange_oidc_code", exchange)
+    service = SimpleNamespace(settings=settings, link_oidc=link_oidc)
+    start = await router.start_oidc_link(session, service)
+    parameters = parse_qs(urlsplit(start["authorization_url"]).query)
+    assert parameters["code_challenge_method"] == ["S256"]
+    assert parameters["prompt"] == ["login"]
+    callback = router.OidcLinkCallback(
+        transaction=start["transaction"], code=uuid.uuid4().hex, state=parameters["state"][0],
+    )
+    with pytest.raises(HTTPException) as exc:
+        await router.complete_oidc_link(callback, {**session, "sid": str(uuid.uuid4())}, service)
+    assert exc.value.status_code == 400
+    assert not linked
+    response = await router.complete_oidc_link(callback, session, service)
+    assert response.status_code == 204
+    assert linked == [(user_id, ISSUER, "entra-sub-1")]

@@ -32,6 +32,7 @@ export function RegisterPage() {
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [pendingApproval, setPendingApproval] = useState(false);
   const [langOpen, setLangOpen] = useState(false);
   const langRef = useRef<HTMLDivElement>(null);
 
@@ -117,13 +118,7 @@ export function RegisterPage() {
           );
           return;
         }
-        setError(
-          t(
-            'auth.registration_pending_activation',
-            'Account created. An administrator needs to activate it before you can log in. ' +
-              'For local installs, set OE_REGISTRATION_MODE=open in your .env to skip this step.',
-          ),
-        );
+        setPendingApproval(true);
         return;
       }
 
@@ -267,6 +262,11 @@ export function RegisterPage() {
               </p>
             </div>
 
+            {pendingApproval ? (
+              <p role="status" className="rounded-lg border border-border-light p-4 text-sm">
+                {t('auth.awaiting_admin_approval', 'Your registration is awaiting administrator approval. You can sign in after approval.')}
+              </p>
+            ) : (
             <form onSubmit={handleSubmit} className="space-y-3" aria-label={t('auth.register', 'Create account')}>
               <div className="animate-stagger-in" style={{ animationDelay: '260ms' }}>
                 <Input
@@ -475,6 +475,7 @@ export function RegisterPage() {
                 </Button>
               </div>
             </form>
+            )}
 
             <div className="mt-4 border-t border-border-light pt-3.5 animate-stagger-in" style={{ animationDelay: '460ms' }}>
               <p className="text-center text-xs text-content-secondary">

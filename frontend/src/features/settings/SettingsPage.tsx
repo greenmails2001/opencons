@@ -13,6 +13,7 @@ import { EInvoiceSettings } from './EInvoiceSettings';
 import { DataFeedsSettings } from './DataFeedsSettings';
 import { ModulesSettings } from './ModulesSettings';
 import { SettingsTeamPanel } from './SettingsTeamPanel';
+import { N9AccountCard } from './N9AccountCard';
 import { CompanyDocumentsSettings } from './CompanyDocumentsSettings';
 import { MarketSettings } from '@/features/market/MarketSettings';
 import { WebhookLeads } from './WebhookLeads';
@@ -1931,6 +1932,7 @@ export function SettingsPage() {
           {/* ── ACCOUNT ──────────────────────────────────────────── */}
           {activeTab === 'account' && (
             <>
+              <N9AccountCard />
               {/* Change password */}
               <Card className="lg:col-span-2">
                 <CardHeader

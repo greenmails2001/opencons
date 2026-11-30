@@ -11,6 +11,9 @@ import { useTranslation } from 'react-i18next';
 import { Loader2 } from 'lucide-react';
 import { takeOidcLogin } from './oidcPkce';
 import { readRememberChoice, useAuthStore } from '@/stores/useAuthStore';
+import { apiPost } from '@/shared/lib/api';
+
+export const N9_LINK_TRANSACTION = 'oe_n9_link_transaction';
 
 export function OidcCallback() {
   const [searchParams] = useSearchParams();
@@ -23,6 +26,8 @@ export function OidcCallback() {
   useEffect(() => {
     if (started.current) return;
     started.current = true;
+    const transaction = sessionStorage.getItem(N9_LINK_TRANSACTION);
+    sessionStorage.removeItem(N9_LINK_TRANSACTION);
     const oidcError = searchParams.get('error');
     if (oidcError) {
       const desc = searchParams.get('error_description') || oidcError;
@@ -33,6 +38,14 @@ export function OidcCallback() {
     const code = searchParams.get('code');
     if (!code) {
       setError(t('auth.oidc_errors.no_code', { defaultValue: 'No authorization code received from the identity provider.' }));
+      return;
+    }
+    if (transaction) {
+      apiPost<void>('/v1/users/me/oidc-link/complete/', {
+        transaction, code, state: searchParams.get('state') ?? '',
+      })
+        .then(() => navigate('/settings?tab=account', { replace: true }))
+        .catch((err) => setError(err instanceof Error ? err.message : t('auth.oidc_errors.failed', 'SSO login failed')));
       return;
     }
     const pending = takeOidcLogin(searchParams.get('state'));

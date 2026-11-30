@@ -22,6 +22,21 @@ For a connector on a separate host, keep the ERP on loopback. Set
 the connector's source IP. Add `-f deploy/n9/origin.compose.yml` after the
 base Compose file to start the LAN proxy, then point ingress to that proxy.
 
+## OpenCons authentication image
+
+Build the frontend from the same checkout before building the image:
+
+```sh
+(cd frontend && npm ci --ignore-scripts --no-audit --no-fund && npm run build)
+docker build -f deploy/n9/Dockerfile -t opencons:n9-auth .
+```
+
+Select the image with `OPENCONS_IMAGE`. Set `OE_REGISTRATION_MODE=admin-approve`
+to show email registration and place new accounts in the administrator's review
+queue. Set `OIDC_REQUIRE_LINK=true` to require explicit N9 account linking from
+Settings. Keep the Authelia redirect URI equal to the public frontend URL plus
+`/auth/oidc/callback`.
+
 ## Backup and recovery
 
 `backup.py` requires Paramiko and the N9 SSH credential file. It stops the app
