@@ -39,6 +39,7 @@ from app.modules.full_evm.metrics import (
     quantum_for_minor_units,
 )
 from app.modules.full_evm.models import EVMBaseline, EVMBaselinePeriod, EVMForecast, EVMMeasure
+from app.modules.full_evm.period_close_service import has_period_close
 from app.modules.full_evm.repository import (
     EVMBaselineRepository,
     EVMForecastRepository,
@@ -1044,11 +1045,16 @@ class EVMBaselineService:
                 measurement base under a reported history is never what the
                 caller wants; archive it instead.
         """
+        baseline = await self.session.get(EVMBaseline, baseline.id, populate_existing=True, with_for_update=True)
+        if baseline is None:
+            raise HTTPException(404, "Baseline not found")
         if baseline.status == "approved":
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="An approved baseline cannot be deleted. Supersede or archive it instead.",
             )
+        if await has_period_close(self.session, baseline_id=baseline.id):
+            raise HTTPException(409, "This baseline is referenced by period close history.")
         await self.baselines.delete(baseline)
         logger.info("EVM baseline deleted: %s", baseline.id)
 
@@ -1238,7 +1244,7 @@ class EVMBaselineService:
                 detail=str(exc),
             ) from exc
 
-        measure = await self.measures.get_by_date(baseline.id, data.data_date)
+        measure = await self.measures.get_by_date(baseline.id, data.data_date, lock=True)
         if measure is None:
             measure = EVMMeasure(
                 baseline_id=baseline.id,
@@ -1246,6 +1252,8 @@ class EVMBaselineService:
                 data_date=data.data_date,
             )
             self.session.add(measure)
+        elif await has_period_close(self.session, measure_id=measure.id, active=True):
+            raise HTTPException(409, "This measurement belongs to a submitted or closed period.")
 
         self._apply_metrics(measure, metrics)
         measure.source = data.source
@@ -1346,6 +1354,11 @@ class EVMBaselineService:
 
     async def delete_measure(self, measure: EVMMeasure) -> None:
         """Delete a measurement."""
+        measure = await self.session.get(EVMMeasure, measure.id, populate_existing=True, with_for_update=True)
+        if measure is None:
+            raise HTTPException(404, "Measurement not found")
+        if await has_period_close(self.session, measure_id=measure.id):
+            raise HTTPException(409, "This measurement is referenced by period close history.")
         await self.measures.delete(measure)
         logger.info("EVM measure deleted: %s", measure.id)
 

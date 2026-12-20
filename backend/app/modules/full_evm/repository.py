@@ -219,7 +219,7 @@ class EVMMeasureRepository:
         """Get a measurement by id."""
         return await self.session.get(EVMMeasure, measure_id)
 
-    async def get_by_date(self, baseline_id: uuid.UUID, data_date: object) -> EVMMeasure | None:
+    async def get_by_date(self, baseline_id: uuid.UUID, data_date: object, *, lock: bool = False) -> EVMMeasure | None:
         """Return the measurement for a baseline at an exact data date, or ``None``.
 
         Used to make recording idempotent: re-measuring the same cutoff updates
@@ -232,6 +232,8 @@ class EVMMeasureRepository:
             .where(EVMMeasure.data_date == data_date)
             .limit(1)
         )
+        if lock:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
     async def list(

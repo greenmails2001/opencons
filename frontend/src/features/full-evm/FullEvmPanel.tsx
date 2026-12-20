@@ -93,8 +93,9 @@ import {
   varianceTone,
 } from './evmIndicators';
 import { fmtFixed } from '@/shared/lib/formatters';
+import { PeriodClosePanel } from './PeriodClosePanel';
 
-type Tab = 'progress' | 'curve' | 'forecast';
+type Tab = 'progress' | 'curve' | 'period-close' | 'forecast';
 
 const EAC_METHODS: EacMethod[] = ['auto', 'remaining', 'cpi', 'combined'];
 const FORECAST_METHODS: ForecastMethod[] = ['auto', 'remaining', 'cpi', 'combined', 'spi_cpi'];
@@ -953,17 +954,19 @@ export function FullEvmPanel() {
 
           <Findings report={report} />
 
-          <div className="flex gap-1 border-b border-border">
+          <div className="flex flex-wrap gap-1 border-b border-border">
             {(
               [
                 ['progress', t('full_evm.tab_progress', { defaultValue: 'Progress' }), <Activity key="a" size={14} />],
                 ['curve', t('full_evm.tab_curve', { defaultValue: 'The plan' }), <LineChart key="c" size={14} />],
+                ['period-close', t('full_evm.period_close.title', { defaultValue: 'EVM period close' }), <ClipboardCheck key="p" size={14} />],
                 ['forecast', t('full_evm.tab_forecast', { defaultValue: 'Forecast' }), <TrendingUp key="f" size={14} />],
               ] as Array<[Tab, string, ReactNode]>
             ).map(([key, label, icon]) => (
               <button
                 key={key}
                 type="button"
+                aria-pressed={tab === key}
                 onClick={() => setTab(key)}
                 className={
                   'flex items-center gap-1.5 px-3 py-1.5 text-xs ' +
@@ -977,6 +980,10 @@ export function FullEvmPanel() {
               </button>
             ))}
           </div>
+
+          {tab === 'period-close' && (
+            <PeriodClosePanel key={selected.id} baseline={selected} />
+          )}
 
           {tab === 'progress' && (
             <div className="space-y-3">

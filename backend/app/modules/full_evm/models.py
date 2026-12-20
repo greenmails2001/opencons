@@ -463,6 +463,8 @@ class EVMMeasure(Base):
         return f"<EVMMeasure project={self.project_id} date={self.data_date} cpi={self.cpi}>"
 
 
+from app.modules.full_evm.period_close_models import EVMPeriodClose  # noqa: E402
+
 __all__ = [
     "BASELINE_STATUSES",
     "MEASURE_SOURCES",
@@ -471,4 +473,5 @@ __all__ = [
     "EVMBaselinePeriod",
     "EVMForecast",
     "EVMMeasure",
+    "EVMPeriodClose",
 ]

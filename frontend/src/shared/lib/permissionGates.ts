@@ -40,6 +40,8 @@ export const PERMISSION_MIN_ROLE = {
   'schedule.update': 'editor',
   'schedule.delete': 'editor',
   'schedule.purge': 'admin',
+  'full_evm.create': 'editor',
+  'full_evm.approve': 'manager',
   'punchlist.update': 'editor',
   'qms.itp.write': 'editor',
   'qms.inspection.write': 'editor',

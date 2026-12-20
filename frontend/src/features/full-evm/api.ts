@@ -484,6 +484,50 @@ export function deleteMeasure(measureId: string): Promise<void> {
   return apiDelete<void>(`${BASE}/measures/${measureId}/`);
 }
 
+export type PeriodCloseStatus = 'submitted' | 'closed' | 'rejected';
+
+export interface PeriodClose {
+  id: string;
+  measure_id: string;
+  baseline_id: string;
+  baseline_name: string;
+  project_id: string;
+  data_date: string;
+  currency: string | null;
+  source: string;
+  ac_reference: string;
+  requested_by: string;
+  requested_at: string;
+  approved_by: string | null;
+  approved_at: string | null;
+  rejected_by: string | null;
+  rejected_at: string | null;
+  rejection_reason: string | null;
+  status: PeriodCloseStatus;
+  pv: string;
+  ev: string;
+  ac: string;
+  bac: string;
+  spi: string | null;
+  cpi: string | null;
+}
+
+export function listPeriodCloses(baselineId: string, page?: { limit: number; offset: number }): Promise<{ items: PeriodClose[]; total: number }> {
+  return apiGet(`${BASE}/baselines/${baselineId}/period-closes/${qs(page ?? {})}`);
+}
+
+export function submitPeriodClose(baselineId: string, body: { measure_id: string; ac_reference: string }): Promise<PeriodClose> {
+  return apiPost(`${BASE}/baselines/${baselineId}/period-closes/`, body);
+}
+
+export function approvePeriodClose(closeId: string): Promise<PeriodClose> {
+  return apiPost(`${BASE}/period-closes/${closeId}/approve/`);
+}
+
+export function rejectPeriodClose(closeId: string, reason: string): Promise<PeriodClose> {
+  return apiPost(`${BASE}/period-closes/${closeId}/reject/`, { reason });
+}
+
 /* Forecasts */
 
 /**

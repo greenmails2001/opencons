@@ -40,8 +40,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.validation.engine import ValidationReport
-from app.dependencies import CurrentUserId, RequirePermission, SessionDep
+from app.dependencies import CurrentUserId, RequirePermission, SessionDep, verify_project_access
 from app.modules.full_evm.models import EVMBaseline, EVMMeasure
+from app.modules.full_evm.period_close_models import EVMPeriodClose
+from app.modules.full_evm.period_close_schemas import (
+    PeriodCloseCreate,
+    PeriodCloseListResponse,
+    PeriodCloseReject,
+    PeriodCloseResponse,
+)
+from app.modules.full_evm.period_close_service import PeriodCloseService
 from app.modules.full_evm.schemas import (
     BaselineCreate,
     BaselineListResponse,
@@ -147,6 +155,8 @@ async def _load_baseline(
     session: AsyncSession,
     baseline_id: uuid.UUID,
     user_id: str | None,
+    *,
+    team_access: bool = False,
 ) -> EVMBaseline:
     """Load a baseline and check the caller may see its project.
 
@@ -161,7 +171,10 @@ async def _load_baseline(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Baseline {baseline_id} not found",
         )
-    await _verify_project_access(session, baseline.project_id, user_id)
+    if team_access and user_id is not None:
+        await verify_project_access(baseline.project_id, user_id, session)
+    else:
+        await _verify_project_access(session, baseline.project_id, user_id)
     return baseline
 
 
@@ -387,7 +400,9 @@ async def list_baselines(
     service: EVMBaselineService = Depends(_get_baseline_service),
 ) -> BaselineListResponse:
     """List a project's performance measurement baselines, newest first."""
-    await _verify_project_access(session, project_id, user_id)
+    if user_id is None:
+        raise HTTPException(401, "Authentication required")
+    await verify_project_access(project_id, user_id, session)
     items, total = await service.list_baselines(
         project_id=project_id,
         status_filter=baseline_status,
@@ -434,7 +449,7 @@ async def get_baseline(
     service: EVMBaselineService = Depends(_get_baseline_service),
 ) -> BaselineResponse:
     """Read one baseline together with its planned-value curve."""
-    baseline = await _load_baseline(service, session, baseline_id, user_id)
+    baseline = await _load_baseline(service, session, baseline_id, user_id, team_access=True)
     return BaselineResponse.model_validate(baseline)
 
 
@@ -578,7 +593,7 @@ async def list_measures(
     service: EVMBaselineService = Depends(_get_baseline_service),
 ) -> MeasureListResponse:
     """List a baseline's measurements, oldest first."""
-    await _load_baseline(service, session, baseline_id, user_id)
+    await _load_baseline(service, session, baseline_id, user_id, team_access=True)
     items, total = await service.list_measures(baseline_id=baseline_id, limit=limit, offset=offset)
     return MeasureListResponse(
         items=[MeasureResponse.model_validate(m) for m in items],
@@ -640,6 +655,77 @@ async def delete_measure(
     """Delete a measurement."""
     measure = await _load_measure(service, session, measure_id, user_id)
     await service.delete_measure(measure)
+
+
+@router.get(
+    "/baselines/{baseline_id}/period-closes/",
+    response_model=PeriodCloseListResponse,
+    dependencies=[Depends(RequirePermission("full_evm.read"))],
+)
+async def list_period_closes(
+    baseline_id: uuid.UUID,
+    user_id: CurrentUserId,
+    session: SessionDep,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    service: EVMBaselineService = Depends(_get_baseline_service),
+) -> PeriodCloseListResponse:
+    await _load_baseline(service, session, baseline_id, user_id, team_access=True)
+    items, total = await PeriodCloseService(session).list_for_baseline(baseline_id, limit, offset)
+    return PeriodCloseListResponse(items=[PeriodCloseResponse.model_validate(item) for item in items], total=total)
+
+
+@router.post(
+    "/baselines/{baseline_id}/period-closes/",
+    response_model=PeriodCloseResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(RequirePermission("full_evm.create"))],
+)
+async def submit_period_close(
+    baseline_id: uuid.UUID,
+    data: PeriodCloseCreate,
+    user_id: CurrentUserId,
+    session: SessionDep,
+    service: EVMBaselineService = Depends(_get_baseline_service),
+) -> PeriodCloseResponse:
+    await _load_baseline(service, session, baseline_id, user_id, team_access=True)
+    close = await PeriodCloseService(session).submit(
+        baseline_id, data.measure_id, uuid.UUID(str(user_id)), data.ac_reference
+    )
+    return PeriodCloseResponse.model_validate(close)
+
+
+async def _review_period_close(
+    close_id: uuid.UUID, session: AsyncSession, user_id: str, *, rejection_reason: str | None = None
+) -> PeriodCloseResponse:
+    close = await session.get(EVMPeriodClose, close_id)
+    if close is None:
+        raise HTTPException(404, "Period close not found")
+    await verify_project_access(close.project_id, user_id, session)
+    reviewed = await PeriodCloseService(session).review(
+        close_id, close.baseline_id, uuid.UUID(str(user_id)), rejection_reason=rejection_reason
+    )
+    return PeriodCloseResponse.model_validate(reviewed)
+
+
+@router.post(
+    "/period-closes/{close_id}/approve/",
+    response_model=PeriodCloseResponse,
+    dependencies=[Depends(RequirePermission("full_evm.approve"))],
+)
+async def approve_period_close(close_id: uuid.UUID, user_id: CurrentUserId, session: SessionDep) -> PeriodCloseResponse:
+    return await _review_period_close(close_id, session, user_id)
+
+
+@router.post(
+    "/period-closes/{close_id}/reject/",
+    response_model=PeriodCloseResponse,
+    dependencies=[Depends(RequirePermission("full_evm.approve"))],
+)
+async def reject_period_close(
+    close_id: uuid.UUID, data: PeriodCloseReject, user_id: CurrentUserId, session: SessionDep
+) -> PeriodCloseResponse:
+    return await _review_period_close(close_id, session, user_id, rejection_reason=data.reason)
 
 
 # ── Glossary ──────────────────────────────────────────────────────────────
