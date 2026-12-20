@@ -3191,9 +3191,10 @@ class BOQService:
         *,
         offset: int = 0,
         limit: int = 50,
+        visibility_user: uuid.UUID | None = None,
     ) -> tuple[list[BOQ], int]:
         """List BOQs for a given project with pagination."""
-        return await self.boq_repo.list_for_project(project_id, offset=offset, limit=limit)
+        return await self.boq_repo.list_for_project(project_id, offset=offset, limit=limit, visibility_user=visibility_user)
 
     async def list_boqs_for_projects(
         self,
@@ -3201,6 +3202,7 @@ class BOQService:
         *,
         offset: int = 0,
         limit: int = 50,
+        visibility_user: uuid.UUID | None = None,
     ) -> dict[uuid.UUID, list[BOQ]]:
         """List the BOQs of several projects, paginated per project, in one query.
 
@@ -3208,7 +3210,7 @@ class BOQService:
         the same ``offset`` and ``limit``. A project with no BOQ on its page is
         absent from the mapping.
         """
-        return await self.boq_repo.list_for_projects(project_ids, offset=offset, limit=limit)
+        return await self.boq_repo.list_for_projects(project_ids, offset=offset, limit=limit, visibility_user=visibility_user)
 
     async def count_line_items(self, boq_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
         """Count the priced line items of each BOQ, excluding section headers.

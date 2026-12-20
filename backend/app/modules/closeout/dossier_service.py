@@ -27,6 +27,7 @@ import hashlib
 import json
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -345,7 +346,9 @@ class DossierService:
 
     # ── Assemble ─────────────────────────────────────────────────────────
 
-    async def build(self, dossier: CloseoutDossier) -> CloseoutDossier:
+    async def build(
+        self, dossier: CloseoutDossier, *, check_authority: Callable[[], Awaitable[None]] | None = None
+    ) -> CloseoutDossier:
         """Assemble the dossier archive, file it in Documents and stamp the row."""
         package = await self.closeout.get_package_or_404(dossier.package_id)
         locale = (dossier.metadata_ or {}).get("locale")
@@ -428,6 +431,8 @@ class DossierService:
             target_dir.mkdir(parents=True, exist_ok=True)
             path.write_bytes(zip_bytes)
 
+        if check_authority is not None:
+            await check_authority()
         await asyncio.to_thread(_write)
         document_id = await self._file_document(package, dossier, path, name, len(zip_bytes))
         dossier.file_path = str(path)
@@ -577,6 +582,7 @@ class DossierService:
         *,
         delivered_by: str | None,
         resend_of: uuid.UUID | None = None,
+        check_authority: Callable[[], Awaitable[None]] | None = None,
     ) -> CloseoutDelivery:
         """Deliver a built dossier through one channel and log the attempt."""
         if dossier.status not in ("built", "delivered") or not dossier.file_path:
@@ -587,6 +593,9 @@ class DossierService:
             self._reject_failed_check(dossier.check_status or "errors", dossier.check_results)
             await self.require_strict_release(package, dossier.scope)
         channel = str(entry.get("channel") or "download")
+        if check_authority is not None:
+            await check_authority()
+            await self.validate_target(dossier.project_id, entry, delivered_by)
         delivery = CloseoutDelivery(
             dossier_id=dossier.id,
             project_id=dossier.project_id,
@@ -613,12 +622,21 @@ class DossierService:
             delivery.share_url = share_url
             delivery.share_link_id = link_id
             delivery.share_expires_at = expires
-            ok, code, label, detail = await self._send(dossier, delivery, entry, share_url, expires)
         except HTTPException as exc:
             ok, code, label, detail = False, exc.status_code, None, str(exc.detail)[:1000]
         except Exception as exc:  # noqa: BLE001 - the log row records the failure
-            logger.warning("dossier %s: %s delivery failed: %s", dossier.id, channel, exc)
+            logger.warning("dossier %s: %s share failed: %s", dossier.id, channel, exc)
             ok, code, label, detail = False, None, None, f"{exc.__class__.__name__}: {exc}"[:1000]
+        else:
+            if check_authority is not None:
+                await check_authority()
+            try:
+                ok, code, label, detail = await self._send(dossier, delivery, entry, share_url, expires)
+            except HTTPException as exc:
+                ok, code, label, detail = False, exc.status_code, None, str(exc.detail)[:1000]
+            except Exception as exc:  # noqa: BLE001 - the log row records the failure
+                logger.warning("dossier %s: %s delivery failed: %s", dossier.id, channel, exc)
+                ok, code, label, detail = False, None, None, f"{exc.__class__.__name__}: {exc}"[:1000]
         delivery.status = "sent" if ok else "failed"
         delivery.status_code = code
         delivery.target_label = label

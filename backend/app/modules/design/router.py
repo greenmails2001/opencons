@@ -41,6 +41,7 @@ from .ai_profile import build_profile
 from .auth import (
     LINK_VERSIONS,
     TOKEN_PREFIX,
+    Principal,
     PrincipalDep,
     as_aware,
     digest,
@@ -175,6 +176,8 @@ async def create_link_code(
 
 @router.post("/link/exchange", response_model=ExchangeResponse)
 async def exchange_link_code(body: ExchangeRequest, session: SessionDep, request: Request) -> ExchangeResponse:
+    from app.dependencies import verify_user_exists_and_active
+
     ok, _ = exchange_limiter.is_allowed(
         f"ddc_exchange:{client_ip(request) or 'unknown'}", get_design_settings().exchange_rate_per_minute
     )
@@ -193,6 +196,10 @@ async def exchange_link_code(body: ExchangeRequest, session: SessionDep, request
     if row is None or as_aware(row.expires_at) <= now:
         await session.commit()
         raise HTTPException(status.HTTP_410_GONE, "Link code used or expired")
+    await verify_user_exists_and_active(
+        str(row.user_id), issued_at=int(as_aware(row.created_at).timestamp()), session_id=None
+    )
+    await require_project(Principal(row.user_id, False, None), row.project_id, session)
     token = new_secret(TOKEN_PREFIX)
     expires = now + TOKEN_TTL
     session.add(
@@ -637,7 +644,11 @@ async def get_revision_file(
     return StreamingResponse(
         backend.open_stream(key),
         media_type=media,
-        headers={"Content-Length": str(size), "Content-Disposition": f'attachment; filename="{Path(path).name}"'},
+        headers={
+            "Cache-Control": "private, no-store",
+            "Content-Length": str(size),
+            "Content-Disposition": f'attachment; filename="{Path(path).name}"',
+        },
     )
 
 

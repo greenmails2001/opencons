@@ -2071,6 +2071,7 @@ async def _promote_user_to_admin(session: AsyncSession, email: str) -> str:
     """
     from sqlalchemy import func, select
 
+    from app.core.managed_permission import guard_native_admin_promotion
     from app.modules.users.models import User
 
     user = (
@@ -2080,6 +2081,7 @@ async def _promote_user_to_admin(session: AsyncSession, email: str) -> str:
         raise LookupError(f"No user with e-mail {email!r}.")
     if user.role == "admin" and user.is_active:
         return f"{user.email} is already an active admin."
+    await guard_native_admin_promotion(session, user.id, "admin")
     user.role = "admin"
     user.is_active = True
     await session.flush()
@@ -2096,6 +2098,8 @@ def cmd_promote_admin(args: argparse.Namespace) -> None:
 
     import asyncio
 
+    from fastapi import HTTPException
+
     async def _run() -> str:
         from app.database import async_session_factory
 
@@ -2109,6 +2113,9 @@ def cmd_promote_admin(args: argparse.Namespace) -> None:
         message = asyncio.run(_run())
     except LookupError as exc:
         print(_red(str(exc)))
+        sys.exit(1)
+    except HTTPException as exc:
+        print(_red(str(exc.detail)))
         sys.exit(1)
     print(_green(message))
 

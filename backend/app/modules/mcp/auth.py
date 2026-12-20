@@ -24,9 +24,10 @@ import threading
 import uuid
 from dataclasses import dataclass, field
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.managed_permission import ApiKeyFacts, guard_managed_http_admission
 from app.core.rate_limiter import RateLimiter
 from app.dependencies import key_scopes_allow
 
@@ -76,7 +77,7 @@ def extract_token(request: Request) -> str | None:
     return None
 
 
-async def resolve_principal(request: Request, session: AsyncSession) -> McpPrincipal:
+async def resolve_principal(request: Request, session: AsyncSession, *, record_usage: bool = True) -> McpPrincipal:
     """Resolve the MCP caller or raise :class:`McpAuthError`.
 
     Order matters for what the client learns: an unknown token is 401 whatever
@@ -99,13 +100,19 @@ async def resolve_principal(request: Request, session: AsyncSession) -> McpPrinc
     scopes = tuple(api_key.permissions or ())
     if not key_scopes_allow(scopes, SCOPE_ACCESS, require_declared=True):
         raise McpAuthError(403, "not_an_mcp_token", "This API key was not issued for MCP.")
-    user = await session.get(User, api_key.user_id)
-    if user is None or not user.is_active:
+    user = await session.get(User, api_key.user_id, populate_existing=True)
+    if user is None or not user.is_active or user.deleted_at is not None:
         raise McpAuthError(401, "inactive_user", "The token's owner does not exist or is inactive.")
     settings = await McpSettingsRepository(session).get(user.id)
     if settings is None or not settings.enabled:
         raise McpAuthError(403, "mcp_disabled", "MCP access is switched off in this person's settings.")
-    await keys.update_last_used(api_key.id)
+    try:
+        await guard_managed_http_admission(session, ApiKeyFacts(user.id, user.role, scopes))
+    except HTTPException as exc:
+        code = "policy_unavailable" if exc.status_code == 503 else "managed_operation_not_admitted"
+        raise McpAuthError(exc.status_code, code, str(exc.detail)) from exc
+    if record_usage:
+        await keys.update_last_used(api_key.id)
     return McpPrincipal(
         user_id=user.id,
         role=str(getattr(user, "role", "") or ""),

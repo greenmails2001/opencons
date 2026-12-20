@@ -38,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.i18n import get_locale, set_locale
 from app.core.job_run import JobRun
-from app.core.job_runner import register_handler, submit_job, update_progress
+from app.core.job_runner import job_session_factory, register_handler, submit_job, update_progress
 from app.core.storage import module_uploads_dir
 from app.modules.boq.roundtrip import ApplyChoices
 
@@ -318,10 +318,13 @@ async def _report_phase(job_run_id: uuid.UUID, phase: str) -> None:
 
 async def run_boq_import_job(job_run: JobRun, payload: dict[str, Any]) -> dict[str, Any]:
     """The job handler: read the stored upload and run the same import the route runs."""
-    from app.database import async_session_factory
+    from app.core import permissions
+    from app.core.managed_permission import JwtFacts, guard_managed_http_admission
+    from app.core.registry_guard import lock_registry
     from app.modules.boq import router as boq_router
     from app.modules.boq.importers import REGISTERED_IMPORTERS
     from app.modules.boq.service import BOQService
+    from app.modules.users.models import User
 
     set_locale(str(payload.get("locale") or "en"))
     upload = str(payload["upload"])
@@ -337,18 +340,28 @@ async def run_boq_import_job(job_run: JobRun, payload: dict[str, Any]) -> dict[s
                     "message": f"No reader for format {payload.get('format_id')!r}",
                 }
             )
-        actor_raw = payload.get("owner_user_id")
-        async with async_session_factory() as session:
+        factory = job_session_factory()
+        async with factory() as session:
             service = BOQService(session)
             try:
+                actor_id = uuid.UUID(str(payload["owner_user_id"])) if payload.get("owner_user_id") else None
+                boq_id = uuid.UUID(str(payload["boq_id"]))
+                await lock_registry(session, shared=True)
+                actor = await session.get(User, actor_id, with_for_update={"read": True}) if actor_id else None
+                if actor is None or not actor.is_active or actor.deleted_at is not None:
+                    raise HTTPException(403, "Import actor unavailable")
+                await guard_managed_http_admission(session, JwtFacts(actor.id, actor.role, None, None, ()))
+                if not permissions.permission_registry.role_has_permission(actor.role, "boq.import"):
+                    raise HTTPException(403, "Missing permission: boq.import")
+                await boq_router._verify_boq_owner(session, boq_id, str(actor.id), {"role": actor.role})
                 result = await boq_router._run_native_import(
-                    uuid.UUID(str(payload["boq_id"])),
+                    boq_id,
                     chosen,
                     content,
                     file_name=str(payload.get("file_name") or "upload"),
                     overrides=boq_router._read_column_mapping(payload.get("column_mapping")),
                     delete_missing=bool(payload.get("delete_missing")),
-                    actor_id=uuid.UUID(str(actor_raw)) if actor_raw else None,
+                    actor_id=actor.id,
                     service=service,
                     on_phase=lambda phase: _report_phase(job_run.id, phase),
                     append_on_collision=bool(payload.get("force")),

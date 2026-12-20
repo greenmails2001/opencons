@@ -144,8 +144,16 @@ async def test_delete_schedule(session: AsyncSession) -> None:
 
 
 @pytest.mark.asyncio
-async def test_fire_due_agent_advances_clock(session: AsyncSession) -> None:
+async def test_fire_due_agent_advances_clock(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core import permissions
+    from app.modules.users.models import User
+
+    registry = permissions.PermissionRegistry()
+    registry.register("ai_agents.run", permissions.Role.EDITOR)
+    monkeypatch.setattr(permissions, "permission_registry", registry)
     owner = uuid.uuid4()
+    session.add(User(id=owner, email=f"{owner}@example.test", hashed_password="fixture", role="editor"))
+    await session.flush()
     svc = AgentService(session)
     agent_id = await _make_agent(svc, owner)
     await svc.set_schedule(agent_id=agent_id, user_id=owner, cron_expr="*/1 * * * *")

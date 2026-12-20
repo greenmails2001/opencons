@@ -38,13 +38,14 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.active_markets import ActiveMarkets
 from app.core.content_disposition import attachment_disposition
+from app.core.managed_permission import managed_permission_checked
 from app.core.file_signature import (
     SIGNATURE_BYTES_REQUIRED,
     FileSignatureMismatch,
@@ -687,6 +688,7 @@ def _render_invoices_xlsx(rows: list[tuple[Any, ...]]) -> io.BytesIO:
     response_description="Excel file stream (application/vnd.openxmlformats-officedocument.spreadsheetml.sheet)",
 )
 async def export_invoices(
+    request: Request,
     session: SessionDep,
     _user_id: CurrentUserId,
     project_id: uuid.UUID = Query(...),
@@ -697,6 +699,10 @@ async def export_invoices(
     await _require_project_access(session, project_id, _user_id)
 
     stmt = select(Invoice).where(Invoice.project_id == project_id)
+    if managed_permission_checked(request, "finance.read"):
+        from app.modules.teams.access import team_visible_record
+
+        stmt = stmt.where(team_visible_record(project_id, "invoice", Invoice.id, uuid.UUID(_user_id)))
     if direction:
         stmt = stmt.where(Invoice.invoice_direction == direction)
     stmt = stmt.limit(50000)

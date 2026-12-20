@@ -542,12 +542,18 @@ class ERPChatService:
 
     # ── Main streaming entry point ───────────────────────────────────────
 
-    async def stream_response(self, user_id: str, request: StreamChatRequest) -> AsyncGenerator[str, None]:
+    async def stream_response(
+        self, user_id: str, request: StreamChatRequest, *, check_admission: bool = False
+    ) -> AsyncGenerator[str, None]:
         """Main SSE streaming generator.
 
         Yields SSE-formatted strings: session_id, tool_start, tool_result, text, done events.
         """
         try:
+            from app.core.managed_permission import guard_live_actor_admission
+
+            if check_admission:
+                await guard_live_actor_admission(self.session, user_id)
             # 0. Where the person is: page, language, and the open project,
             # which only counts once the access check has passed. A new chat
             # session stores that checked project, never the raw request field.
@@ -572,6 +578,9 @@ class ERPChatService:
             # 1. Get or create session
             chat_session = await self.get_or_create_session(user_id, request.session_id, turn.project_id)
             yield _sse("session_id", {"session_id": str(chat_session.id)})
+
+            if check_admission:
+                await guard_live_actor_admission(self.session, user_id)
 
             # 1b. Enforce per-user 24h token budget. Rate-limit handles
             # request frequency; this is the LLM-cost guardrail.
@@ -616,6 +625,8 @@ class ERPChatService:
             total_tokens = 0
 
             for _round in range(MAX_AGENT_ROUNDS):
+                if check_admission:
+                    await guard_live_actor_admission(self.session, user_id)
                 try:
                     # The provider call runs as a task so the stream can send
                     # keepalive frames while it waits (issue #499); closing
@@ -689,12 +700,16 @@ class ERPChatService:
                 # Execute tools and yield events
                 tool_results_for_round: list[dict[str, Any]] = []
                 for tc in tool_calls:
+                    if check_admission:
+                        await guard_live_actor_admission(self.session, user_id)
                     tool_name = tc["name"]
                     tool_args = tc["args"]
                     tool_id = tc.get("id", str(uuid.uuid4()))
 
                     yield _sse("tool_start", {"tool": tool_name, "args": tool_args})
 
+                    if check_admission:
+                        await guard_live_actor_admission(self.session, user_id)
                     handler = TOOL_HANDLER_MAP.get(tool_name)
                     if _proposal_spec(tool_name) is not None:
                         # A proposal stores a pending card and writes nothing
@@ -908,6 +923,9 @@ class ERPChatService:
                 },
             )
 
+        except HTTPException as exc:
+            yield _sse("error", {"message": str(exc.detail)})
+            yield _sse("done", {})
         except Exception as exc:
             logger.exception("stream_response fatal error")
             yield _sse("error", {"message": f"Internal error: {exc}"})

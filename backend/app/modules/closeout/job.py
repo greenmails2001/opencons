@@ -14,9 +14,12 @@ import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from app.core.job_runner import register_handler, update_progress
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.job_runner import job_session_factory, register_handler, update_progress
+from app.core.managed_permission import guard_live_actor_admission
 from app.core.storage import get_storage_backend
-from app.database import async_session_factory
 from app.modules.closeout.models import CloseoutDossier
 from app.modules.closeout.service import JOB_KIND, CloseoutService
 
@@ -39,6 +42,16 @@ def _package_key(project_id: uuid.UUID, package_id: uuid.UUID) -> str:
     return f"closeout/{project_id}/{package_id}.zip"
 
 
+async def _check_authority(session: AsyncSession, project_id: uuid.UUID, actor: object, key: str) -> None:
+    from app.dependencies import verify_project_access
+
+    actor_id = _coerce_uuid(actor)
+    if actor_id is None:
+        raise HTTPException(403, "Closeout job actor unavailable")
+    await guard_live_actor_admission(session, actor_id, key=key)
+    await verify_project_access(project_id, str(actor_id), session)
+
+
 async def closeout_build_handler(job_run: JobRun, payload: dict[str, Any]) -> dict[str, Any]:
     """Build the closeout ZIP for a package and persist it to storage."""
     package_id = _coerce_uuid(payload.get("package_id"))
@@ -47,17 +60,21 @@ async def closeout_build_handler(job_run: JobRun, payload: dict[str, Any]) -> di
 
     await update_progress(job_run.id, percent=20, message="Collecting evidence")
 
-    async with async_session_factory() as session:
+    factory = job_session_factory()
+    async with factory() as session:
         service = CloseoutService(session)
         package = await service.repo.get_package(package_id)
         if package is None:
             return {"error": "package not found"}
+        actor = payload.get("requested_by")
+        await _check_authority(session, package.project_id, actor, "closeout.build")
 
         await update_progress(job_run.id, percent=50, message="Rendering COBie / reports")
         zip_bytes, summary = await service._build_zip_blob(package)
 
         await update_progress(job_run.id, percent=90, message="Writing package to storage")
         key = _package_key(package.project_id, package.id)
+        await _check_authority(session, package.project_id, actor, "closeout.build")
         await get_storage_backend().put(key, zip_bytes)
 
         # Stamp the build result on the package.
@@ -93,13 +110,25 @@ async def closeout_dossier_handler(job_run: JobRun, payload: dict[str, Any]) -> 
     if dossier_id is None:
         return {"error": "missing dossier_id"}
     await update_progress(job_run.id, percent=10, message="Collecting evidence")
-    async with async_session_factory() as session:
+    factory = job_session_factory()
+    async with factory() as session:
         service = DossierService(session)
         dossier = await service.session.get(CloseoutDossier, dossier_id)
         if dossier is None:
             return {"error": "dossier not found"}
+        requires_signoff = bool((dossier.metadata_ or {}).get("allow_incomplete")) or any(
+            isinstance(entry, dict) and entry.get("channel") != "download"
+            for entry in (dossier.delivery_request or [])
+        )
+
+        async def check_build() -> None:
+            await _check_authority(session, dossier.project_id, dossier.requested_by, "closeout.build")
+            if requires_signoff:
+                await guard_live_actor_admission(session, dossier.requested_by, key="closeout.verify")
+
         try:
-            await service.build(dossier)
+            await check_build()
+            await service.build(dossier, check_authority=check_build)
             await session.commit()
         except Exception as exc:  # noqa: BLE001 - recorded on the row, the UI shows it
             logger.exception("closeout: dossier %s build failed", dossier_id)
@@ -109,6 +138,8 @@ async def closeout_dossier_handler(job_run: JobRun, payload: dict[str, Any]) -> 
                 dossier.status = "failed"
                 dossier.error = f"{exc.__class__.__name__}: {exc}"[:2000]
                 await session.commit()
+            if isinstance(exc, HTTPException):
+                raise
             return {"error": "build failed"}
 
         await update_progress(job_run.id, percent=80, message="Delivering")
@@ -116,7 +147,14 @@ async def closeout_dossier_handler(job_run: JobRun, payload: dict[str, Any]) -> 
         for entry in list(dossier.delivery_request or []):
             if not isinstance(entry, dict):
                 continue
-            delivery = await service.deliver(dossier, entry, delivered_by=dossier.requested_by)
+            async def check_delivery() -> None:
+                key = "closeout.build" if entry.get("channel") == "download" else "closeout.verify"
+                await _check_authority(session, dossier.project_id, dossier.requested_by, key)
+
+            await check_delivery()
+            delivery = await service.deliver(
+                dossier, entry, delivered_by=dossier.requested_by, check_authority=check_delivery
+            )
             sent += 1 if delivery.status == "sent" else 0
             await session.commit()
         result = {

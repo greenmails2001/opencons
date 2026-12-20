@@ -47,7 +47,7 @@ function readCachedCompanyType(): string | null {
 /** The company preset key the signed-in user's menu follows: their own
  *  choice, else the active pack's default profile, else null. */
 export function useCompanyPresetKey(): string | null {
-  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated && s.authzStatus === 'ready' && s.authzMode !== 'MANAGED');
   const queryKey = useMeOnboardingQueryKey();
   const { data } = useQuery({
     queryKey,

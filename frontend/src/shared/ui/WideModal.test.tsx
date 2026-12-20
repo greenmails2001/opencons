@@ -75,6 +75,16 @@ describe('WideModal', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it('restores focus to the opener after moving focus into the modal', () => {
+    render(<button>Open</button>);
+    const opener = screen.getByRole('button', { name: 'Open' });
+    opener.focus();
+    const { unmount } = renderModal();
+    expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement);
+    unmount();
+    expect(opener).toHaveFocus();
+  });
+
   it('Escape does NOT close when busy=true', () => {
     const { onClose } = renderModal({ busy: true });
     fireEvent.keyDown(document, { key: 'Escape' });

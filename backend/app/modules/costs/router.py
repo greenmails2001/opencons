@@ -28,7 +28,7 @@ import re as _re
 import urllib.parse
 import uuid
 import zipfile
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from pathlib import Path
@@ -5993,6 +5993,7 @@ async def load_cwicr_region(
     *,
     resume_incomplete: bool = False,
     retry_home_language: bool = True,
+    check_authority: Callable[[], Awaitable[None]] | None = None,
 ) -> dict:
     """Load one CWICR regional cost database, one heavy load at a time.
 
@@ -6020,11 +6021,13 @@ async def load_cwicr_region(
         ).scalar_one()
         if has_rows:
             return await _load_cwicr_region_now(
-                db_id, session, resume_incomplete=resume_incomplete, retry_home_language=retry_home_language
+                db_id, session, resume_incomplete=resume_incomplete, retry_home_language=retry_home_language,
+                check_authority=check_authority,
             )
     async with heavy_slot(f"cost database {db_id}"):
         return await _load_cwicr_region_now(
-            db_id, session, resume_incomplete=resume_incomplete, retry_home_language=retry_home_language
+            db_id, session, resume_incomplete=resume_incomplete, retry_home_language=retry_home_language,
+            check_authority=check_authority,
         )
 
 
@@ -6034,6 +6037,7 @@ async def _load_cwicr_region_now(
     *,
     resume_incomplete: bool = False,
     retry_home_language: bool = True,
+    check_authority: Callable[[], Awaitable[None]] | None = None,
 ) -> dict:
     """Load one CWICR regional cost database into the relational store.
 
@@ -6070,6 +6074,8 @@ async def _load_cwicr_region_now(
     from sqlalchemy import func, select
 
     start = time.monotonic()
+    if check_authority is not None:
+        await check_authority()
 
     # Quick check: if this region is already loaded, return immediately
     from app.modules.costs.models import CostItem
@@ -6239,9 +6245,24 @@ async def _load_cwicr_region_now(
 
     target = _os.environ.get("DATABASE_SYNC_URL") or settings.database_sync_url
 
+    if check_authority is not None:
+        await check_authority()
     # Run in thread to avoid blocking the event loop during heavy pandas + DB work.
+    loop = asyncio.get_running_loop()
+
+    def check_before_flush() -> None:
+        if check_authority is not None:
+            asyncio.run_coroutine_threadsafe(check_authority(), loop).result()
+
     try:
-        result_data = await asyncio.to_thread(_process_and_insert_cwicr, str(cwicr_path), db_id, target)
+        if check_authority is None:
+            result_data = await asyncio.to_thread(_process_and_insert_cwicr, str(cwicr_path), db_id, target)
+        else:
+            result_data = await asyncio.to_thread(
+                _process_and_insert_cwicr, str(cwicr_path), db_id, target, check_before_flush=check_before_flush
+            )
+    except HTTPException:
+        raise
     except Exception:
         logger.exception("CWICR import failed for %s", db_id)
         raise HTTPException(
@@ -6253,6 +6274,8 @@ async def _load_cwicr_region_now(
     # fresh database - then works without the network. The download helper
     # replaces stale/partial leftovers before each fresh fetch.
 
+    if check_authority is not None:
+        await check_authority()
     duration = round(time.monotonic() - start, 1)
     result_data["duration_seconds"] = duration
     result_data["source_file"] = cwicr_path.name
@@ -6831,9 +6854,10 @@ class _CwicrImportTally:
     flush can come from two sets, and a set never forces a short flush.
     """
 
-    def __init__(self, db_file: str, currency: str) -> None:
+    def __init__(self, db_file: str, currency: str, check_before_flush: Callable[[], None] | None = None) -> None:
         self.db_file = db_file
         self.currency = currency
+        self.check_before_flush = check_before_flush
         self.imported = 0
         self.skipped = 0
         self.unique_items = 0
@@ -6858,6 +6882,8 @@ class _CwicrImportTally:
         # PostgreSQL: idempotent bulk insert via ON CONFLICT (code, region)
         # DO NOTHING.
         if self.batch:
+            if self.check_before_flush is not None:
+                self.check_before_flush()
             self.imported += _insert_cost_rows_isolating_rejects(self.db_file, self.batch, self.failed_codes)
             self.batch.clear()
 
@@ -7086,7 +7112,9 @@ def _cwicr_take_rows(parquet: Any, columns: list[str], rows: Any, read_rows: int
     return parquet.schema_arrow.empty_table().select(columns)
 
 
-def _process_and_insert_cwicr(parquet_path: str, db_id: str, db_file: str) -> dict[str, Any]:
+def _process_and_insert_cwicr(
+    parquet_path: str, db_id: str, db_file: str, *, check_before_flush: Callable[[], None] | None = None
+) -> dict[str, Any]:
     """Process a CWICR parquet and insert it into PostgreSQL. Runs in a thread.
 
     The parquet is read in batches of ``_PARQUET_READ_ROWS`` rows, never as one
@@ -7117,10 +7145,13 @@ def _process_and_insert_cwicr(parquet_path: str, db_id: str, db_file: str) -> di
     # Closed on the way out: an open handle on Windows keeps the cached
     # parquet from being replaced by the next download.
     with pq.ParquetFile(parquet_path) as parquet:
-        return _stream_cwicr_parquet(parquet, parquet_path, db_id, db_file)
+        return _stream_cwicr_parquet(parquet, parquet_path, db_id, db_file, check_before_flush=check_before_flush)
 
 
-def _stream_cwicr_parquet(parquet: Any, parquet_path: str, db_id: str, db_file: str) -> dict[str, Any]:
+def _stream_cwicr_parquet(
+    parquet: Any, parquet_path: str, db_id: str, db_file: str, *,
+    check_before_flush: Callable[[], None] | None = None,
+) -> dict[str, Any]:
     """The body of :func:`_process_and_insert_cwicr`, over an open parquet."""
     import logging
     import time
@@ -7157,7 +7188,7 @@ def _stream_cwicr_parquet(parquet: Any, parquet_path: str, db_id: str, db_file: 
     # the region's local currency. Resolve it ONCE from ``db_id`` (constant for
     # the whole import) so each row persists its true ISO currency instead of
     # the empty string that read-side fallbacks then had to paper over.
-    tally = _CwicrImportTally(db_file, _resolve_currency(None, db_id))
+    tally = _CwicrImportTally(db_file, _resolve_currency(None, db_id), check_before_flush)
 
     # Rows read but not processed yet: the batches they came in, and their set ids.
     pending: list[Any] = []

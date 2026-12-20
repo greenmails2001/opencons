@@ -98,7 +98,9 @@ async def _authenticate_ws(token: str | None) -> dict[str, Any] | None:
         )
         payload["role"] = user.role
         return payload
-    except HTTPException:
+    except HTTPException as exc:
+        if exc.status_code == 503:
+            raise _AuthenticationUnavailableError from exc
         return None
     except Exception as exc:  # noqa: BLE001 - stays broad deliberately
         logger.exception("Global presence: WebSocket user re-hydration failed")
@@ -218,10 +220,21 @@ async def global_presence_ws(
     if not accepted:
         await websocket.accept()
 
-    # ── Join the hub, outside any project until the tab says which ─
-    await global_presence_hub.join(websocket, user_id=user_id, user_name=user_name)
-    # The project this tab was last let into, so a route change inside one
-    # project does not ask the database again.
+    async def can_receive(project_id: uuid.UUID | None) -> bool:
+        try:
+            current = await _authenticate_ws(token)
+        except _AuthenticationUnavailableError:
+            await refuse_socket(websocket, code=1011, reason="authentication unavailable")
+            return False
+        if current is None or current.get("sub") != user_id_str:
+            await refuse_socket(websocket, code=1008, reason="unauthenticated")
+            return False
+        if project_id is not None and await _accessible_project(user_id, str(project_id)) is None:
+            await refuse_socket(websocket, code=1008, reason="forbidden")
+            return False
+        return True
+
+    await global_presence_hub.join(websocket, user_id=user_id, user_name=user_name, can_receive=can_receive)
     current_project: uuid.UUID | None = None
 
     try:
@@ -236,6 +249,8 @@ async def global_presence_ws(
             raw = message.get("text")
             if raw is None:
                 continue
+            if not await can_receive(current_project):
+                break
 
             if raw == "ping":
                 await websocket.send_json({"event": "pong", "ts": _now_iso()})
@@ -255,10 +270,7 @@ async def global_presence_ws(
                 if not isinstance(route, str) or not route:
                     continue
                 requested = data.get("project_id")
-                if current_project is not None and requested == str(current_project):
-                    project_id: uuid.UUID | None = current_project
-                else:
-                    project_id = await _accessible_project(user_id, requested)
+                project_id = await _accessible_project(user_id, requested)
                 current_project = project_id
                 change = await global_presence_hub.set_context(websocket, route=route, project_id=project_id)
                 if change is None:

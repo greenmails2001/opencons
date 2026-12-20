@@ -20,10 +20,12 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.managed_permission import JwtFacts, VerifiedJwtPayload
+from app.core.permissions import permission_registry
 from app.dependencies import get_current_user_id, get_current_user_payload, get_session
 from app.modules.mcp.auth import tool_call_limiter
 from app.modules.mcp.models import McpSettings
@@ -139,8 +141,13 @@ def build_app(db_session: AsyncSession, *, caller_id: uuid.UUID | str | None = N
         async def _user_override() -> str:
             return str(caller_id)
 
-        async def _payload_override() -> dict[str, Any]:
-            return {"sub": str(caller_id), "role": role, "permissions": []}
+        async def _payload_override(request: Request) -> dict[str, Any]:
+            user_id = uuid.UUID(str(caller_id))
+            user = await db_session.get(User, user_id)
+            assert user is not None and user.is_active and user.deleted_at is None
+            facts = JwtFacts(user_id, user.role, None, None, tuple(permission_registry.get_role_permissions(user.role)))
+            request.state.verified_permission_subject = facts
+            return VerifiedJwtPayload({"sub": str(user_id)}, facts)
 
         app.dependency_overrides[get_current_user_id] = _user_override
         app.dependency_overrides[get_current_user_payload] = _payload_override

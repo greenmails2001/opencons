@@ -20,6 +20,8 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING
 
+from celery.signals import worker_init
+
 from app.core.jobs import celery_app
 
 if TYPE_CHECKING:
@@ -28,6 +30,44 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 logger = logging.getLogger(__name__)
+
+
+@worker_init.connect
+def _register_worker_jobs(**_kwargs) -> None:
+    """Bring up the supported native job handlers in standalone workers."""
+    from app.core.pipeline.executor import register_pipeline_job_handler
+    from app.core.validation.rules import register_builtin_rules
+    from app.modules.boq import register_boq_runtime
+    from app.modules.closeout.job import register_closeout_job_handler
+    from app.modules.closeout.permissions import register_closeout_permissions
+    from app.modules.closeout.validators import register_closeout_validation_rules
+    from app.modules.costs.permissions import register_cost_permissions
+    from app.modules.costs.pricelist_jobs import register_pricelist_job_handlers
+    from app.modules.design.jobs import register_handler as register_design_job_handler
+    from app.modules.finance.connector_events import register_connector_job_handler
+    from app.modules.finance.connectors.registry import register_builtin_connectors
+    from app.modules.finance.permissions import register_finance_permissions
+    from app.modules.onboarding.handlers import register_onboarding_job_handlers
+    from app.modules.photos.jobs import register_photos_job_handlers
+    from app.modules.photos.permissions import register_photos_permissions
+    from app.modules.pipelines.pipeline_nodes import register_pipeline_nodes
+
+    register_builtin_rules()
+    register_boq_runtime()
+    register_closeout_permissions()
+    register_closeout_validation_rules()
+    register_closeout_job_handler()
+    register_cost_permissions()
+    register_pricelist_job_handlers()
+    register_photos_permissions()
+    register_photos_job_handlers()
+    register_design_job_handler()
+    register_finance_permissions()
+    register_builtin_connectors()
+    register_connector_job_handler()
+    register_onboarding_job_handlers()
+    register_pipeline_nodes()
+    register_pipeline_job_handler()
 
 
 def _get_session_factory() -> async_sessionmaker[AsyncSession]:

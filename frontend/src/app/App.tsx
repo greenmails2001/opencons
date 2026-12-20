@@ -34,6 +34,7 @@ import GlobalSearchModal from '@/features/search/GlobalSearchModal';
 import { useGlobalSearchStore } from '@/stores/useGlobalSearchStore';
 import { FloatingQueuePanel } from './layout/FloatingQueuePanel';
 import { useAuthStore } from '@/stores/useAuthStore';
+import { AuthorizationBoundary } from '@/features/n9-access-control/AuthorizationBoundary';
 import { useThemeStore } from '@/stores/useThemeStore';
 import { useAppearanceStore } from '@/stores/useAppearanceStore';
 import { applyAppearance } from '@/shared/lib/appearance';
@@ -1257,6 +1258,8 @@ function useDocumentDirection() {
 
 export default function App() {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const authorizationReady = useAuthStore((s) => s.authzStatus === 'ready' && s.authzMode !== 'MANAGED');
+  const businessAdmitted = isAuthenticated && authorizationReady;
   useDocumentDirection();
   // The Simple / Advanced menu mode: the user's stored choice, or while there
   // is none a default derived from the company profile.
@@ -1280,13 +1283,13 @@ export default function App() {
   // before this completes; the server merge just keeps it consistent across
   // browsers and sessions.
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!businessAdmitted) return;
     void syncCustomUnitsFromServer();
     // Per-user module info-card collapse state, so a card the user collapsed
     // (into the pill next to "How it works") stays collapsed on every browser
     // and device, not just the one they clicked on.
     void hydrateInfoBlocksFromServer();
-  }, [isAuthenticated]);
+  }, [businessAdmitted]);
 
   // Pull the workspace white-label brand from the server so it follows the user
   // to any browser, not just the one an admin set it on (issue #272). Public
@@ -1299,17 +1302,17 @@ export default function App() {
     // once the user is authenticated. Firing this before sign-in 401s on
     // /v1/users/me/preferences/ and, though the store swallows the error, the
     // failed request still lands in the in-app bug-report buffer (issue #340).
-    if (isAuthenticated) {
+    if (businessAdmitted) {
       void usePreferencesStore.getState().hydrateFromServer();
     }
-  }, [isAuthenticated]);
+  }, [businessAdmitted]);
 
   // Enabled modules are saved per account, so a new browser has to ask for
   // them before routes of locally-off modules can answer (they wait meanwhile).
   useEffect(() => {
-    if (isAuthenticated) void useModuleStore.getState().syncFromServer();
+    if (businessAdmitted) void useModuleStore.getState().syncFromServer();
     else useModuleStore.getState().resetServerLoaded();
-  }, [isAuthenticated]);
+  }, [businessAdmitted]);
 
   // Onboarding-tour migration (one-shot). The app used to mount two
   // parallel tour systems — `OnboardingTour` (storage key
@@ -1344,6 +1347,7 @@ export default function App() {
   // the desktop first-run check would read storage before the answer lands.
   const authPending = useAuthStore((s) => s.authPending);
   if (authPending) return <LoadingScreen />;
+  if (isAuthenticated && !authorizationReady) return <AuthorizationBoundary />;
 
   return (
     <Suspense fallback={<LoadingScreen />}>

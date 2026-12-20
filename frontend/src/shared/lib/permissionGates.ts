@@ -109,5 +109,7 @@ export function roleHasPermission(role: string | null | undefined, permission: G
 /** `roleHasPermission` for the signed-in user, from the live role in the auth store. */
 export function useHasPermission(permission: GatedPermission): boolean {
   const role = useAuthStore((s) => s.userRole);
-  return roleHasPermission(role, permission);
+  const managed = useAuthStore((s) => s.authzMode === 'MANAGED');
+  const unavailable = useAuthStore((s) => s.isAuthenticated && s.authzStatus !== 'ready');
+  return !managed && !unavailable && roleHasPermission(role, permission);
 }

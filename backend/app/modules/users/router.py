@@ -835,6 +835,7 @@ async def verify_email(
 @router.get("/me/", response_model=UserMeResponse)
 @router.get("/me", response_model=UserMeResponse, include_in_schema=False)
 async def get_me(
+    response: Response,
     user_id: CurrentUserId,
     service: UserService = Depends(_get_service),
 ) -> UserMeResponse:
@@ -847,12 +848,16 @@ async def get_me(
     ``/{user_id}`` route - FastAPI matches in source order.
     """
     from app.core.permissions import permission_registry
+    from app.core.managed_permission import managed_self_service_revision
 
     user = await service.get_user(uuid.UUID(user_id))
-    permissions = permission_registry.get_role_permissions(user.role)
+    revision = await managed_self_service_revision(service.session, user.id, user.role)
+    response.headers["Cache-Control"] = "no-store"
     return UserMeResponse(
         **UserResponse.model_validate(user).model_dump(),
-        permissions=permissions,
+        permissions=[] if revision is not None else permission_registry.get_role_permissions(user.role),
+        authz_mode="MANAGED" if revision is not None else None,
+        policy_revision=revision,
     )
 
 
@@ -1869,7 +1874,10 @@ def _guard_admin_scope(payload: dict[str, Any], *roles: str | None) -> None:
     ``users.*`` permissions can be lowered in the matrix; without this a manager
     holding ``users.update`` could promote themselves to admin.
     """
-    if "admin" in roles and str(payload.get("role", "")).lower() != "admin":
+    from app.core.permissions import Role, _resolve_role
+
+    manages_admin = any(role is not None and _resolve_role(role) is Role.ADMIN for role in roles)
+    if manages_admin and _resolve_role(str(payload.get("role", ""))) is not Role.ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only an administrator can manage administrator accounts",

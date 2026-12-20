@@ -26,7 +26,7 @@ class McpSettingsRepository:
 
     async def get(self, user_id: uuid.UUID) -> McpSettings | None:
         """The caller's row, or None when they never touched the settings."""
-        stmt = select(McpSettings).where(McpSettings.user_id == user_id)
+        stmt = select(McpSettings).where(McpSettings.user_id == user_id).execution_options(populate_existing=True)
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
     async def get_or_create(self, user_id: uuid.UUID) -> McpSettings:

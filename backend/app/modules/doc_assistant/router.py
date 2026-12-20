@@ -13,6 +13,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
+from app.core.managed_permission import guard_live_actor_admission
 from app.dependencies import CurrentUserPayload, RequirePermission, SessionDep, verify_project_access
 from app.modules.doc_assistant.schemas import (
     SOURCE_KINDS,
@@ -38,6 +39,7 @@ def _identity(payload: dict) -> tuple[uuid.UUID, str]:
 async def ask(body: AskRequest, payload: CurrentUserPayload, session: SessionDep) -> AskResponse:
     """Answer a question from the project documents the caller may read."""
     user_id, role = _identity(payload)
+    await guard_live_actor_admission(session, user_id, key="doc_assistant.ask")
     await verify_project_access(body.project_id, str(user_id), session)
     unknown = [k for k in body.kinds if k not in SOURCE_KINDS]
     if unknown:
@@ -50,6 +52,7 @@ async def ask(body: AskRequest, payload: CurrentUserPayload, session: SessionDep
         locale=body.locale,
         kinds=set(body.kinds) or None,
         use_ai=body.use_ai,
+        check_admission=True,
     )
     return AskResponse.model_validate(result)
 

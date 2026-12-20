@@ -225,9 +225,14 @@ async def test_run_is_a_jobrun(session_factory):
     from unittest.mock import patch
 
     from app.modules.pipelines.service import PipelineService
+    from app.modules.users.models import User
 
     graph = _linear_graph()
     async with session_factory() as db:
+        actor = User(email=f"{uuid.uuid4()}@example.test", hashed_password="fixture", role="editor")
+        db.add(actor)
+        await db.flush()
+        actor_id = str(actor.id)
         svc = PipelineService(db)
         pipeline = await svc.create(
             name="p",
@@ -235,7 +240,7 @@ async def test_run_is_a_jobrun(session_factory):
             project_id=None,
             graph=graph,
             policy={},
-            created_by=None,
+            created_by=actor_id,
         )
         # submit_job uses the platform default session factory; point it at
         # the test DB so the JobRun row lands in the same throwaway database.
@@ -249,7 +254,7 @@ async def test_run_is_a_jobrun(session_factory):
                 return_value=session_factory,
             ),
         ):
-            run, job = await svc.submit_run(pipeline, trigger={"type": "manual"}, actor_id=None)
+            run, job = await svc.submit_run(pipeline, trigger={"type": "manual"}, actor_id=actor_id)
 
     assert job.kind == "pipeline.run"
     assert run.job_run_id == job.id

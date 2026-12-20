@@ -37,6 +37,7 @@ from collections import defaultdict, deque
 from datetime import UTC, datetime
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -270,6 +271,16 @@ async def run_node(
     final_output: dict[str, Any] = {}
     final_error: str | None = None
     try:
+        if actor_id is not None:
+            from app.core.managed_permission import guard_live_actor_admission
+            from app.dependencies import verify_project_access
+
+            await guard_live_actor_admission(db, actor_id)
+            if project_id is not None:
+                await verify_project_access(project_id, actor_id, db)
+            requested_project = params.get("project_id")
+            if requested_project and str(requested_project) != str(project_id):
+                await verify_project_access(uuid.UUID(str(requested_project)), actor_id, db)
         ctx = NodeContext(
             db=db,
             node_id=node_id,
@@ -501,12 +512,25 @@ async def _run_pipeline_job(
     failure on the JobRun row (the standard job-runner contract).
     """
     if session_factory is None:
-        from app.database import async_session_factory
+        from app.core.job_runner import job_session_factory
 
-        session_factory = async_session_factory
+        session_factory = job_session_factory()
+
+    from app.core.managed_permission import guard_live_actor_admission
+    from app.modules.pipelines.models import PipelineRun
+    from app.modules.pipelines.service import PipelineService
 
     run_id = uuid.UUID(str(payload["run_id"]))
     async with session_factory() as db:
+        run = await db.get(PipelineRun, run_id)
+        if run is None:
+            raise LookupError(f"Pipeline run not found: {run_id}")
+        if run.created_by is None:
+            raise HTTPException(403, "Pipeline run actor unavailable")
+        actor_id = str(run.created_by)
+        await guard_live_actor_admission(db, actor_id)
+        if await PipelineService(db).get_authorized(run.pipeline_id, actor_id) is None:
+            raise HTTPException(404, "Pipeline not found")
         return await execute_run(db, run_id)
 
 

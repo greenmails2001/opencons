@@ -1,0 +1,19 @@
+# Data model / migration
+All names are proposed and must follow native manifest/schema conventions confirmed at T01/T09. Reuse native Base/GUID; verify live ID type, tenant strategy (never invent tenant columns on native tables) and existing migration head.
+| Table | Columns (minimum) | constraints/indexes |
+|---|---|---|
+| oe_n9_access_profile | id, tenant_id, name, base_role, active, revision, created/updated_by, timestamps | unique tenant/name; base_role IN viewer/editor/manager; tenant+id unique |
+| oe_n9_access_profile_permission | tenant_id, profile_id, permission_key | composite PK; FK tenant/profile; permission key validated by registry at service (not FK to nonexistent native table) |
+| oe_n9_access_profile_module | tenant_id, profile_id, module_key, access_level | unique profile/module; NONE/VIEW/EDIT/FULL check |
+| oe_n9_access_group | id, tenant_id, name, active, revision, scope_mode | unique tenant/name; explicit scope mode |
+| oe_n9_access_group_profile | tenant_id, group_id, profile_id, active, optional assignment scope mode | unique tenant/group/profile; FK to same-tenant profile/group; indexes by profile/group |
+| oe_n9_access_group_member | tenant_id, group_id, user_id, active | unique tenant/group/user; FK group, native user GUID; index tenant/user |
+| oe_n9_access_user_policy | tenant_id, user_id, mode, revision | unique tenant/user; explicit LEGACY/MANAGED; no cascade on membership removal |
+| oe_n9_access_group_scope | id, tenant_id, group_id, optional assignment_id, entity_type, entity_id, project_id, mode | validate scope ownership; group + assignment consistency; index scope lookup; no arbitrary SQL |
+| oe_n9_access_group_override | tenant_id, group_id, permission_key or module cap | deny-only action / module cap lower bound; separate discriminator/check; unique group/key/type |
+| oe_n9_access_policy_revision | tenant_id, revision, updated_at | monotonically increment transactionally; lock row / atomic update |
+P0: first seven tables and revision (8). P1 adds group scope/override (total 10); group profile assignment surrogate id if assignment-specific scope needed, keep unique triple. Use native oe_core_audit_log or oe_activity_log (confirm transaction behavior), no new audit table unless ADR.
+FK rules: group/profile deletion prefer deactivate/soft delete if referenced; no silent cascade from group to user policy. User native deletion lifecycle: upstream soft erase/deactivation; membership inactive or cleaned without erasing audit. For true deletes choose FK cascade only for membership after tests. Protect cross-tenant with composite FK where native schema allows and application validation otherwise. Tenant_id not nullable on custom tenant-scoped rows; tenant canonical source from native tenancy. Single-tenant deployments use defined canonical tenant key rather than NULL wildcard; prove mapping on actual repo.
+Existing objects unchanged: oe_users_user, API key/session, SCIM, teams, approval route/workflow, audit, estimate archive guard, native tenant RLS. No new DB stored functions/procedures/triggers required P0. No native PostgreSQL role per profile.
+DDL: additive migrations, idempotent inspector guards; models registered for create_all and Alembic; auto-migrator startup path (may stamp) verify. Use constraints/indexes in both paths. Test new install, prior DB upgrade, rollback, concurrent startup, no loss of existing data. Do not run destructive downgrade on production. Backup, verify restore; rollback should disable traffic or keep provider deny gate if managed users exist, never simply remove extension and grant Native rights.
+DB inventory read-only before migration: pg_proc(function/procedure), pg_trigger(non-internal), pg_policies, pg_views/pg_matviews, pg_constraint, pg_depend, pg_roles, pg_indexes, actual native IDs and tenant columns. No live DB access without authorization.

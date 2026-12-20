@@ -25,6 +25,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
+from app.core.managed_permission import ApiKeyFacts, VerifiedJwtPayload, guard_managed_http_admission
 from app.dependencies import SessionDep, get_optional_user_payload, key_scopes_allow
 from app.modules.bi_feed.schemas import FeedInfo, SqlAccessStatus
 from app.modules.bi_feed.service import BiFeedService
@@ -57,7 +58,11 @@ async def bi_feed_caller(
     opt-in per key.
     """
     if payload is not None:
-        yield FeedCaller(str(payload["sub"]), str(payload.get("role") or ""))
+        if not isinstance(payload, VerifiedJwtPayload):
+            raise HTTPException(401, "Verified user required")
+        facts = payload.facts
+        await guard_managed_http_admission(session, facts)
+        yield FeedCaller(str(facts.user_id), facts.native_role)
         return
     raw = request.headers.get("x-api-key")
     if not raw:
@@ -72,10 +77,12 @@ async def bi_feed_caller(
     if api_key is None:
         raise HTTPException(401, "Invalid API key", headers={"WWW-Authenticate": "ApiKey"})
     user = await session.get(User, api_key.user_id)
-    if user is None or not user.is_active:
+    if user is None or not user.is_active or user.deleted_at is not None:
         raise HTTPException(401, "User not found or inactive")
-    if not key_scopes_allow(list(api_key.permissions or []), SCOPE_READ, require_declared=True):
+    scopes = tuple(api_key.permissions or ())
+    if not key_scopes_allow(scopes, SCOPE_READ, require_declared=True):
         raise HTTPException(403, f"API key does not carry permission: {SCOPE_READ}")
+    await guard_managed_http_admission(session, ApiKeyFacts(user.id, user.role, scopes))
     await keys.update_last_used(api_key.id)
     token = rls.set_request_tenant(resolve_tenant_id({"sub": str(user.id)}))
     try:

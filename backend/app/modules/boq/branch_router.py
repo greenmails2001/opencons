@@ -24,7 +24,7 @@ import asyncio
 import uuid
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
 
 from app.core.content_disposition import attachment_disposition
@@ -272,6 +272,7 @@ async def cherry_pick(
 )
 async def merge_branch(
     boq_id: uuid.UUID,
+    request: Request,
     body: MergeRequest,
     user_id: CurrentUserId,
     payload: CurrentUserPayload,
@@ -280,6 +281,7 @@ async def merge_branch(
     """Snapshot main, apply every change of the branch, then lock the branch as merged."""
     await _verify_boq_access(session, boq_id, user_id)
     _require_merge(payload)
+    await RequirePermission(MERGE_PERMISSION).restrict_after_native(payload, request, session)
     if not body.confirm:
         raise _refuse(status.HTTP_400_BAD_REQUEST, "confirm_required")
     result = await BranchService(session).merge(

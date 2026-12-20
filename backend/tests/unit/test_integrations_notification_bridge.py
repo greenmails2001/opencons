@@ -88,6 +88,10 @@ def _patch_session(monkeypatch: pytest.MonkeyPatch, rows: list[object]) -> _Fake
         return fake
 
     monkeypatch.setattr(bridge, "async_session_factory", _factory)
+    async def _allow(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(bridge, "guard_live_actor_admission", _allow)
     return fake
 
 

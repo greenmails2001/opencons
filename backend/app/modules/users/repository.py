@@ -238,7 +238,7 @@ class APIKeyRepository:
             APIKey.key_hash == key_hash,
             APIKey.is_active.is_(True),
             (APIKey.expires_at.is_(None)) | (APIKey.expires_at > now),
-        )
+        ).execution_options(populate_existing=True)
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 

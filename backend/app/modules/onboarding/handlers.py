@@ -23,8 +23,10 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from app.core.job_runner import register_handler, update_progress
-from app.database import async_session_factory
+from fastapi import HTTPException
+
+from app.core.job_runner import job_session_factory, register_handler, update_progress
+from app.core.managed_permission import guard_live_actor_admission
 
 if TYPE_CHECKING:
     from app.core.job_run import JobRun
@@ -56,6 +58,13 @@ class ProvisioningError(RuntimeError):
     """
 
 
+async def _check_requester(session: Any, payload: dict[str, Any]) -> None:
+    actor_id = payload.get("owner_user_id")
+    if not actor_id:
+        raise HTTPException(403, "Onboarding job actor unavailable")
+    await guard_live_actor_admission(session, actor_id)
+
+
 async def load_cwicr_handler(job_run: JobRun, payload: dict[str, Any]) -> dict[str, Any]:
     """Import one regional cost base in the background and report what landed.
 
@@ -72,15 +81,20 @@ async def load_cwicr_handler(job_run: JobRun, payload: dict[str, Any]) -> dict[s
     # Lazy imports: pulling the costs router (and its pandas/parquet stack) at
     # module load would be wasteful and risk a cycle. HTTPException is what
     # load_cwicr_region raises on a missing file (404) or import failure (500).
-    from fastapi import HTTPException
-
     from app.modules.costs.router import load_cwicr_region
 
     async with _CWICR_SEMAPHORE:
         await update_progress(job_run.id, percent=15, message=f"Importing cost base {db_id}")
-        async with async_session_factory() as session:
+        factory = job_session_factory()
+        async with factory() as session:
+            async def check_authority() -> None:
+                async with factory() as authority_session:
+                    await _check_requester(authority_session, payload)
+
+            await check_authority()
             try:
-                result = await load_cwicr_region(db_id, session)
+                result = await load_cwicr_region(db_id, session, check_authority=check_authority)
+                await check_authority()
                 await session.commit()
             except HTTPException as exc:
                 await _rollback_quietly(session)
@@ -131,7 +145,8 @@ async def _count_region_items(db_id: str) -> int | None:
     from app.modules.costs.models import CostItem
 
     try:
-        async with async_session_factory() as session:
+        factory = job_session_factory()
+        async with factory() as session:
             stmt = (
                 select(func.count()).select_from(CostItem).where(CostItem.region == db_id, CostItem.is_active.is_(True))
             )
@@ -155,9 +170,12 @@ async def install_demo_handler(job_run: JobRun, payload: dict[str, Any]) -> dict
 
     from app.core.demo_projects import install_demo_project
 
-    async with async_session_factory() as session:
+    factory = job_session_factory()
+    async with factory() as session:
+        await _check_requester(session, payload)
         try:
             result = await install_demo_project(session, demo_id)
+            await _check_requester(session, payload)
             await session.commit()
         except ValueError as exc:
             # Unknown demo id.

@@ -337,9 +337,11 @@ class AgentRunner:
         llm: LLMBridge,
         *,
         on_step: Callable[[StepRecord], Awaitable[None] | None] | None = None,
+        before_action: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self.llm = llm
         self._on_step = on_step
+        self._before_action = before_action
 
     async def _emit(self, step: StepRecord) -> None:
         """Notify the optional persistence callback after a step is produced."""
@@ -426,6 +428,8 @@ class AgentRunner:
             )
 
         for iterations in range(1, agent.max_iterations + 1):
+            if self._before_action is not None:
+                await self._before_action()
             # Wall-clock guard BEFORE the LLM call (cheap to check).
             if _wall_exceeded():
                 cap_step = StepRecord(
@@ -604,6 +608,8 @@ class AgentRunner:
                 if context:
                     call_args["__agent_context__"] = dict(context)
 
+                if self._before_action is not None:
+                    await self._before_action()
                 try:
                     raw_observation = await tool.run(call_args)
                     observation = _truncate_observation(raw_observation, obs_cap)

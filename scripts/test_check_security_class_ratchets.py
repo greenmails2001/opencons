@@ -143,6 +143,8 @@ def endpoint(provider, override=None):
         (_HELPER_THAT_CHECKS_NOTHING, "project_access", True),
         (_NO_AUTH, "authentication", True),
         (_AUTH_ON_THE_ROUTER, "authentication", False),
+        (_AUTH_ON_THE_ROUTER.replace("/api/system/upgrade", "/objects/{object_id}"), "project_access", False),
+        (_AUTH_ON_THE_ROUTER.replace("/api/system/upgrade", "/objects/{object_id}").replace('"admin"', '"manager"'), "project_access", True),
         (_OUTBOUND, "outbound_url_safety", True),
         (_OUTBOUND_CHECKED, "outbound_url_safety", False),
         (_GLOBAL_CONFIG, "module_state", True),

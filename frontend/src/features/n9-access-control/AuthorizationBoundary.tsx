@@ -1,0 +1,39 @@
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Button, Card } from '@/shared/ui';
+import { useAuthStore } from '@/stores/useAuthStore';
+
+export function AuthorizationBoundary() {
+  const { t } = useTranslation();
+  const status = useAuthStore((s) => s.authzStatus);
+  const managed = useAuthStore((s) => s.authzMode === 'MANAGED');
+  const logout = useAuthStore((s) => s.logout);
+  const verify = useAuthStore((s) => s.syncRoleFromServer);
+  const [retrying, setRetrying] = useState(false);
+  const checking = status === 'checking' || retrying;
+  return (
+    <main className="min-h-screen bg-surface-primary grid place-items-center p-6" aria-busy={checking}>
+      <Card className="max-w-md w-full space-y-4">
+        <h1 className="oe-section-title">
+          {checking
+            ? t('n9_access.checking', { defaultValue: 'Checking access' })
+            : t('n9_access.access_unavailable', { defaultValue: 'Workspace access unavailable' })}
+        </h1>
+        <p className="text-sm text-content-secondary" role="status">
+          {checking
+            ? t('n9_access.checking_detail', { defaultValue: 'Verifying your current account permissions.' })
+            : managed
+              ? t('n9_access.managed_workspace_closed', { defaultValue: 'Managed workspace operations are pending acceptance. Contact your administrator.' })
+              : t('n9_access.verification_failed', { defaultValue: 'The server could not verify your current access. Try again.' })}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" disabled={checking} onClick={async () => {
+            setRetrying(true);
+            try { await verify(); } finally { setRetrying(false); }
+          }}>{t('common.retry', { defaultValue: 'Retry' })}</Button>
+          <Button size="sm" variant="secondary" onClick={logout}>{t('auth.sign_out', { defaultValue: 'Sign out' })}</Button>
+        </div>
+      </Card>
+    </main>
+  );
+}

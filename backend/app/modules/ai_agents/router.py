@@ -803,9 +803,15 @@ async def _run_in_background_as_user(
             # just resume the loop by calling start_run-equivalent logic.
             # Simplest path: reuse start_run but it would create a second
             # row. Instead we go a level deeper and drive the runner here.
+            from app.core.managed_permission import guard_live_actor_admission
             from app.modules.ai_agents.base import AgentRunner, StepRecord
             from app.modules.ai_agents.models import AgentStep
             from app.modules.ai_agents.service import _iso_now, _resolve_production_llm
+
+            async def check_admission() -> None:
+                await guard_live_actor_admission(bg_session, user_id, key="ai_agents.run")
+
+            await check_admission()
 
             # Resolve built-in OR the caller's own custom agent. Ownership for
             # custom:<id> slugs is enforced in resolve_agent.
@@ -846,7 +852,7 @@ async def _run_in_background_as_user(
                 )
                 await bg_session.commit()
 
-            runner = AgentRunner(bridge, on_step=_persist)
+            runner = AgentRunner(bridge, on_step=_persist, before_action=check_admission)
             # Always thread the invoking user into the trusted runner context
             # so data-reading tools can re-verify per-call project access (the
             # LLM cannot forge this - the runner strips any model-supplied

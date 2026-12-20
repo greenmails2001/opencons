@@ -593,6 +593,7 @@ class AgentService:
         llm: LLMBridge | None = None,
         tool_registry: ToolRegistry | None = None,
         trigger_source: str = "manual",
+        check_admission: bool = False,
     ) -> AgentRun:
         """Create the run row, execute the loop synchronously, and persist steps.
 
@@ -609,6 +610,13 @@ class AgentService:
         "schedule", or "event:<name>") so the monitoring panel and audit trail
         can tell automated runs apart from user-initiated ones.
         """
+        from app.core.managed_permission import guard_live_actor_admission
+
+        async def require_admission() -> None:
+            await guard_live_actor_admission(self.session, user_id, key="ai_agents.run")
+
+        if check_admission:
+            await require_admission()
         agent = get_agent(agent_name)
         if agent is None:
             agent = await self.resolve_agent(agent_name, user_id)
@@ -659,7 +667,7 @@ class AgentService:
                 )
             )
 
-        runner = AgentRunner(bridge, on_step=_persist)
+        runner = AgentRunner(bridge, on_step=_persist, before_action=require_admission if check_admission else None)
         # Always thread the invoking user into the trusted runner context so
         # data-reading tools can re-verify per-call project access (the LLM
         # cannot forge this - the runner strips any model-supplied

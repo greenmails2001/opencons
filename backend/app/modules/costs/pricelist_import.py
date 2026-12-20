@@ -299,6 +299,7 @@ async def import_list(
     edition: str | None,
     owner_id: uuid.UUID | None,
     on_progress: ProgressCallback | None = None,
+    before_commit: Callable[[], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """Create the catalogue and write the list's priced voci into it, all or nothing.
 
@@ -363,7 +364,12 @@ async def import_list(
             raise PriceListRefused(
                 "nothing_to_import", status.HTTP_422_UNPROCESSABLE_CONTENT, skipped=counts.get("skipped", {})
             )
+        if before_commit is not None:
+            await before_commit()
         await session.commit()
+    except HTTPException:
+        await _discard_failed_import(CostItemService(session), catalog_service, catalog_id)
+        raise
     except PriceListRefused:
         await _discard_failed_import(CostItemService(session), catalog_service, catalog_id)
         raise

@@ -43,6 +43,8 @@ import { Card, Badge, Button, WideModal, Breadcrumb, ConfirmDialog, DismissibleI
 import { PageHeader } from '@/shared/ui/PageHeader';
 import { NoAccessState } from '@/shared/ui/NoAccessState';
 import { useHasPermission } from '@/shared/lib/permissionGates';
+import { UserModePanel } from '@/features/n9-access-control/UserModePanel';
+import { MODULE_GROUPS, ModuleAccessRow } from './ModuleAccessRow';
 import { usersGuide } from './usersGuide';
 import { useConfirm } from '@/shared/hooks/useConfirm';
 import { useAuthStore } from '@/stores/useAuthStore';
@@ -134,93 +136,6 @@ const ROLE_RANK: Record<UserRole, number> = {
   surveyor: 1,
   viewer: 0,
 };
-
-const ACCESS_LEVELS: {
-  value: ModuleAccessLevel;
-  labelKey: ModuleAccessLevel;
-  color: string;
-}[] = [
-  { value: 'none', labelKey: 'none', color: 'text-content-quaternary' },
-  { value: 'view', labelKey: 'view', color: 'text-blue-600' },
-  { value: 'edit', labelKey: 'edit', color: 'text-semantic-warning' },
-  { value: 'full', labelKey: 'full', color: 'text-semantic-success' },
-];
-
-interface ModuleEntry {
-  /** Stable module key (used as i18n suffix and access map key). */
-  id: string;
-}
-
-interface ModuleGroupEntry {
-  /** Stable group key (used as i18n suffix under `users.module_group.{key}`). */
-  key: string;
-  modules: ModuleEntry[];
-}
-
-// All manageable modules grouped by category. Labels are translated at
-// render time via `t('users.modules.{id}')` and
-// `t('users.module_group.{key}')`. English copy lives in en.ts.
-const MODULE_GROUPS: ModuleGroupEntry[] = [
-  {
-    key: 'core',
-    modules: [
-      { id: 'projects' },
-      { id: 'boq' },
-      { id: 'costs' },
-      { id: 'assemblies' },
-      { id: 'validation' },
-    ],
-  },
-  {
-    key: 'planning_finance',
-    modules: [
-      { id: 'schedule' },
-      { id: 'costmodel' },
-      { id: 'finance' },
-      { id: 'procurement' },
-      { id: 'changeorders' },
-    ],
-  },
-  {
-    key: 'communication',
-    modules: [
-      { id: 'tasks' },
-      { id: 'meetings' },
-      { id: 'rfi' },
-      { id: 'correspondence' },
-      { id: 'transmittals' },
-    ],
-  },
-  {
-    key: 'quality_safety',
-    modules: [
-      { id: 'inspections' },
-      { id: 'ncr' },
-      { id: 'safety' },
-      { id: 'punchlist' },
-      { id: 'submittals' },
-    ],
-  },
-  {
-    key: 'documents_bim',
-    modules: [
-      { id: 'documents' },
-      { id: 'cde' },
-      { id: 'bim_hub' },
-      { id: 'fieldreports' },
-      { id: 'contacts' },
-    ],
-  },
-  {
-    key: 'ai_analytics',
-    modules: [
-      { id: 'ai' },
-      { id: 'takeoff' },
-      { id: 'reporting' },
-      { id: 'risk' },
-    ],
-  },
-];
 
 const PRESET_OPTIONS: { key: 'all' | 'viewer' | 'minimal' }[] = [
   { key: 'all' },
@@ -497,6 +412,7 @@ function ModuleAccessPanel({
         </>
       }
     >
+        <UserModePanel user={user} />
         {/* Custom role name + presets */}
         <div className="flex flex-wrap items-end gap-3 border-b border-border-light pb-3">
           <div className="flex-1">
@@ -540,54 +456,12 @@ function ModuleAccessPanel({
                   {t(`users.module_group.${group.key}`)}
                 </h4>
                 <div className="space-y-1">
-                  {group.modules.map((mod) => {
-                    const acc = getModuleAccess(mod.id);
-                    return (
-                      <div
-                        key={mod.id}
-                        className={clsx(
-                          'flex items-center gap-3 px-3 py-2 rounded-lg transition-colors',
-                          acc.visible ? 'bg-surface-secondary/50' : 'opacity-50',
-                        )}
-                      >
-                        {/* Toggle visibility */}
-                        <button
-                          onClick={() => toggleVisible(mod.id)}
-                          className={clsx(
-                            'w-5 h-5 rounded border flex items-center justify-center transition-colors shrink-0',
-                            acc.visible
-                              ? 'bg-oe-blue border-oe-blue text-white'
-                              : 'border-border hover:border-border-hover',
-                          )}
-                        >
-                          {acc.visible && <Check size={12} />}
-                        </button>
-
-                        {/* Module name */}
-                        <span className="text-sm font-medium flex-1 min-w-0">
-                          {t(`users.modules.${mod.id}`)}
-                        </span>
-
-                        {/* Access level selector */}
-                        <div className="flex items-center gap-0.5 bg-surface-primary rounded-lg border border-border p-0.5">
-                          {ACCESS_LEVELS.map((lvl) => (
-                            <button
-                              key={lvl.value}
-                              onClick={() => setAccessLevel(mod.id, lvl.value)}
-                              className={clsx(
-                                'px-2 py-0.5 text-2xs font-medium rounded transition-all',
-                                acc.access === lvl.value
-                                  ? 'bg-oe-blue text-white shadow-sm'
-                                  : 'hover:bg-surface-secondary text-content-secondary',
-                              )}
-                            >
-                              {t(`users.access_levels.${lvl.labelKey}`)}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })}
+                  {group.modules.map((mod) => (
+                    <ModuleAccessRow key={mod.id} name={t(`users.modules.${mod.id}`)}
+                      access={getModuleAccess(mod.id)}
+                      onToggle={() => toggleVisible(mod.id)}
+                      onLevel={(level) => setAccessLevel(mod.id, level)} />
+                  ))}
                 </div>
               </div>
             ))

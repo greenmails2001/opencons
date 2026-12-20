@@ -16,6 +16,7 @@ from __future__ import annotations
 import uuid
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -45,7 +46,8 @@ class _Session:
 @pytest.fixture
 def session(monkeypatch: pytest.MonkeyPatch) -> _Session:
     s = _Session()
-    monkeypatch.setattr(handlers, "async_session_factory", lambda: s)
+    monkeypatch.setattr(handlers, "job_session_factory", lambda: lambda: s)
+    monkeypatch.setattr(handlers, "_check_requester", AsyncMock())
 
     async def _progress(*_a: Any, **_k: Any) -> None:
         return None
@@ -59,7 +61,8 @@ def _job() -> SimpleNamespace:
 
 
 def _load_returns(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> None:
-    async def _load(_db_id: str, _session: Any) -> Any:
+    async def _load(_db_id: str, _session: Any, *, check_authority: Any) -> Any:
+        await check_authority()
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome

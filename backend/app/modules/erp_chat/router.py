@@ -89,7 +89,7 @@ async def stream_chat(
         async with async_session_factory() as session:
             service = ERPChatService(session)
             try:
-                async for chunk in service.stream_response(user_id, body):
+                async for chunk in service.stream_response(user_id, body, check_admission=True):
                     yield chunk
                 await session.commit()
             except Exception:

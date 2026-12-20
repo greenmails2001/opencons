@@ -99,6 +99,8 @@ interface AuthState {
    *   so a demoted/promoted user sees the correct UI on the next load.
    */
   userRole: string | null;
+  authzMode: 'MANAGED' | null;
+  authzStatus: 'checking' | 'ready' | 'unavailable';
   /**
    * Record a sign-in. Every open tab of this browser adopts it; a tab signed
    * in as someone else reloads.
@@ -121,7 +123,7 @@ interface AuthState {
    * Fetch `/v1/users/me/` and overwrite `userRole` (and `userFullName`) with
    * the live DB values.
    */
-  syncRoleFromServer: () => Promise<void>;
+  syncRoleFromServer: (allowRefresh?: boolean) => Promise<void>;
   /**
    * Exchange the stored refresh token for a fresh access/refresh pair and say
    * why when it could not.
@@ -305,6 +307,8 @@ export function createAuthStore(env: AuthTabEnv) {
         userId: null,
         userFullName: null,
         userRole: null,
+        authzMode: null,
+        authzStatus: 'ready',
       });
     };
 
@@ -334,9 +338,11 @@ export function createAuthStore(env: AuthTabEnv) {
         userId: decodeUserIdFromToken(access),
         userEmail: email ?? (wasSignedIn ? s.userEmail : env.local().getItem(KEY_EMAIL)),
         userRole: decodeRoleFromToken(access) ?? s.userRole,
+        authzMode: s.userId === decodeUserIdFromToken(access) ? s.authzMode : null,
+        authzStatus: s.userId === decodeUserIdFromToken(access) ? s.authzStatus : 'checking',
         userFullName: wasSignedIn ? s.userFullName : env.local().getItem(KEY_FULL_NAME),
       });
-      if (!wasSignedIn) void get().syncRoleFromServer();
+      void get().syncRoleFromServer();
     };
 
     /**
@@ -437,6 +443,7 @@ export function createAuthStore(env: AuthTabEnv) {
           isAuthenticated: true,
           userId: decodeUserIdFromToken(data.access_token),
           userRole: decodeRoleFromToken(data.access_token) ?? s.userRole,
+          authzStatus: s.authzStatus,
         });
         env.channel?.post({
           type: 'tokens',
@@ -445,6 +452,7 @@ export function createAuthStore(env: AuthTabEnv) {
           remember,
           email: s.userEmail,
         });
+        void get().syncRoleFromServer(false);
         return { token: data.access_token };
       } catch {
         // Network failure — transient. Keep the session intact and let the
@@ -463,6 +471,8 @@ export function createAuthStore(env: AuthTabEnv) {
       userId: null,
       userFullName: null,
       userRole: null,
+      authzMode: null,
+      authzStatus: 'ready',
 
       setTokens: (access, refresh, remember = false, email) => {
         const local = env.local();
@@ -515,6 +525,8 @@ export function createAuthStore(env: AuthTabEnv) {
           userId: decodeUserIdFromToken(access),
           userFullName: null,
           userRole: decodeRoleFromToken(access),
+          authzMode: null,
+          authzStatus: 'checking',
         });
         env.channel?.post({ type: 'tokens', access, refresh, remember, email: email ?? null });
         // The name was just cleared and the role is only the token's claim.
@@ -578,6 +590,8 @@ export function createAuthStore(env: AuthTabEnv) {
           // Pre-populate from JWT so the UI renders immediately; syncRoleFromServer
           // will overwrite with the authoritative DB value shortly after.
           userRole: decodeRoleFromToken(token),
+          authzMode: null,
+          authzStatus: token ? 'checking' : 'ready',
         });
         if (!ask) return;
         endHandshake();
@@ -597,24 +611,37 @@ export function createAuthStore(env: AuthTabEnv) {
         env.channel?.post({ type: 'hello', id });
       },
 
-      syncRoleFromServer: async () => {
+      syncRoleFromServer: async (allowRefresh = true) => {
         const { accessToken } = get();
         if (!accessToken) return;
+        const current = () => get().accessToken === accessToken;
         try {
           const res = await env.fetch('/api/v1/users/me/', {
             headers: { Authorization: `Bearer ${accessToken}` },
           });
-          if (!res.ok) return; // 401 handled by the app's global error boundary
+          if (!res.ok) {
+            if (!current()) return;
+            if (res.status === 401 && allowRefresh && (await get().refreshSession()).token) return;
+            if (current()) set({ authzStatus: 'unavailable' });
+            return;
+          }
           const data = (await res.json()) as {
             role?: string;
+            authz_mode?: 'MANAGED' | null;
             email?: string;
             full_name?: string;
           };
           // Another account signed in on this tab while the call was on the
           // wire: this answer describes the previous one, so drop it.
-          if (decodeUserIdFromToken(get().accessToken) !== decodeUserIdFromToken(accessToken)) return;
+          if (!current()) return;
           if (typeof data.role === 'string') {
-            set({ userRole: data.role });
+            set({
+              userRole: data.role,
+              authzMode: data.authz_mode === 'MANAGED' ? 'MANAGED' : null,
+              authzStatus: 'ready',
+            });
+          } else {
+            set({ authzStatus: 'unavailable' });
           }
           // The server's email is the account's own. Some sign-ins hand
           // setTokens no email (SSO, desktop bootstrap), which left userEmail
@@ -653,7 +680,7 @@ export function createAuthStore(env: AuthTabEnv) {
             set({ userFullName: fullName });
           }
         } catch {
-          // Network failure — keep the JWT-decoded role as best-effort fallback.
+          if (current()) set({ authzStatus: 'unavailable' });
         }
       },
 

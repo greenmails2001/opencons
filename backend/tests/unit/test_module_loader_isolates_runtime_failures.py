@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import uuid
 from pathlib import Path
@@ -78,6 +79,27 @@ def _loader_for(root: Path, *, rank: int | None = None) -> ModuleLoader:
 
 def _tag() -> str:
     return "zz" + uuid.uuid4().hex[:8]
+
+
+async def test_explicitly_enabled_opt_in_module_loads_after_restart(runtime_root):
+    dirname = f"{_tag()}_optin"
+    name = _write_module(runtime_root, dirname, router=True)
+    manifest = runtime_root / dirname / "manifest.py"
+    with manifest.open("a", encoding="utf-8") as f:
+        f.write("manifest.enabled = False\n")
+
+    first = _loader_for(runtime_root)
+    app = FastAPI()
+    await first.load_all(app)
+    assert name not in first.loaded_modules
+    await first.enable_module(name, app)
+    assert module_state.load_module_states()[name].enabled is True
+
+    importlib.reload(importlib.import_module(f"app.modules.{dirname}.manifest"))
+    second = _loader_for(runtime_root)
+    restarted = FastAPI()
+    await second.load_all(restarted)
+    assert name in second.loaded_modules
 
 
 async def test_incompatible_runtime_module_is_skipped_without_executing(runtime_root):

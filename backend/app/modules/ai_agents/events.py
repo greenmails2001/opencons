@@ -135,6 +135,7 @@ async def _fire_subscribed_agents(trigger: str, data: dict) -> int:  # type: ign
                     user_input=user_input,
                     project_id=project_id,
                     trigger_source=f"event:{trigger}",
+                    check_admission=True,
                 )
                 fired += 1
             except Exception:  # noqa: BLE001 - one bad agent never stalls the bus

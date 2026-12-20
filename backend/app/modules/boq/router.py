@@ -89,6 +89,7 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
     Response,
     UploadFile,
     status,
@@ -100,6 +101,7 @@ from app.core.content_disposition import attachment_disposition
 from app.core.csv_safety import neutralise_formula
 from app.core.file_signature import detect as detect_signature
 from app.core.i18n import get_locale
+from app.core.managed_permission import managed_permission_checked, managed_resource_filter
 from app.core.upload_guards import reject_if_xlsx_bomb
 from app.core.validation.messages import translate
 from app.dependencies import (
@@ -305,7 +307,9 @@ async def _stamp_creator(session: SessionDep, boq: Any, user_id: str) -> None:
     await session.flush()
 
 
-async def _require_delete_right(session: SessionDep, boq_id: uuid.UUID, user_id: str, payload: dict) -> None:
+async def _require_delete_right(
+    session: SessionDep, boq_id: uuid.UUID, user_id: str, payload: dict, request: Request
+) -> None:
     """Allow a BOQ delete to ``boq.delete`` holders and to the BOQ's own author.
 
     ``boq.create`` is open to viewers (issue #101) while ``boq.delete`` needs an
@@ -321,14 +325,14 @@ async def _require_delete_right(session: SessionDep, boq_id: uuid.UUID, user_id:
 
     from app.modules.boq.models import BOQ
 
+    permission = RequirePermission("boq.delete")
     try:
-        await RequirePermission("boq.delete")(payload)
-        return
+        permission.check_native(payload)
     except HTTPException:
         author = (await session.execute(select(BOQ.created_by).where(BOQ.id == boq_id))).scalar_one_or_none()
-        if author is not None and str(author) == str(uuid.UUID(str(user_id))):
-            return
-        raise
+        if author is None or str(author) != str(uuid.UUID(str(user_id))):
+            raise
+    await permission.restrict_after_native(payload, request, session)
 
 
 async def _verify_boq_owner(
@@ -750,6 +754,7 @@ async def create_boq(
     dependencies=[Depends(RequirePermission("boq.read"))],
 )
 async def list_boqs(
+    request: Request,
     _user_id: CurrentUserId,
     payload: CurrentUserPayload,
     session: SessionDep,
@@ -760,7 +765,10 @@ async def list_boqs(
 ) -> list[BOQListItem]:
     """List all BOQs for a given project with computed grand totals."""
     await _verify_project_owner_for_boq(session, project_id, _user_id, payload)
-    boqs, _ = await service.list_boqs_for_project(project_id, offset=offset, limit=limit)
+    visibility_user = uuid.UUID(_user_id) if managed_permission_checked(request, "boq.read") else None
+    boqs, _ = await service.list_boqs_for_project(
+        project_id, offset=offset, limit=limit, visibility_user=visibility_user
+    )
     return await _boq_list_items(service, boqs)
 
 
@@ -781,6 +789,7 @@ async def list_boqs(
 )
 async def list_boqs_by_projects(
     body: BOQListByProjectsRequest,
+    request: Request,
     _user_id: CurrentUserId,
     payload: CurrentUserPayload,
     session: SessionDep,
@@ -799,9 +808,14 @@ async def list_boqs_by_projects(
     project's largest page already did).
     """
     project_ids = await _readable_projects_for_boq(session, list(dict.fromkeys(body.project_ids)), _user_id, payload)
+    allowed = managed_resource_filter(request, "boq.read")
+    if allowed is not None:
+        project_ids = [project_id for project_id in project_ids if str(project_id) in allowed]
     if not project_ids:
         return {}
-    by_project = await service.list_boqs_for_projects(project_ids, offset=offset, limit=limit)
+    by_project = await service.list_boqs_for_projects(
+        project_ids, offset=offset, limit=limit, visibility_user=uuid.UUID(_user_id) if allowed is not None else None
+    )
     items = await _boq_list_items(service, [boq for pid in project_ids for boq in by_project.get(pid, [])])
     register: dict[str, list[BOQListItem]] = {str(pid): [] for pid in project_ids}
     for item in items:
@@ -1730,6 +1744,7 @@ async def update_boq(
 )
 async def delete_boq(
     boq_id: uuid.UUID,
+    request: Request,
     _user_id: CurrentUserId,
     payload: CurrentUserPayload,
     session: SessionDep,
@@ -1737,7 +1752,7 @@ async def delete_boq(
 ) -> None:
     """Delete a BOQ and all its positions."""
     await _verify_boq_owner(session, boq_id, _user_id, payload)
-    await _require_delete_right(session, boq_id, _user_id, payload)
+    await _require_delete_right(session, boq_id, _user_id, payload, request)
     await service.delete_boq(boq_id)
 
 

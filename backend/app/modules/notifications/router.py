@@ -344,7 +344,9 @@ async def _authenticate_ws(token: str | None) -> dict[str, Any] | None:
         )
         payload["role"] = user.role
         return payload
-    except HTTPException:
+    except HTTPException as exc:
+        if exc.status_code == 503:
+            raise _AuthenticationUnavailableError from exc
         return None
     except Exception as exc:  # noqa: BLE001 - stays broad deliberately, see the class above
         logger.exception("notifications WS user re-hydration failed")
@@ -398,7 +400,19 @@ async def notifications_ws(
 
     if not accepted:
         await websocket.accept()
-    await notifications_ws_hub.join(user_id, websocket)
+
+    async def can_push() -> bool:
+        try:
+            current = await _authenticate_ws(token)
+        except _AuthenticationUnavailableError:
+            await refuse_socket(websocket, code=1011, reason="authentication unavailable")
+            return False
+        if current is None or current.get("sub") != user_id_str:
+            await refuse_socket(websocket, code=1008, reason="unauthenticated")
+            return False
+        return True
+
+    await notifications_ws_hub.join(user_id, websocket, can_push=can_push)
 
     try:
         # First frame: hello so the client knows the channel is live
@@ -423,6 +437,8 @@ async def notifications_ws(
             if message["type"] == "websocket.disconnect":
                 break
             if message.get("text") == "ping":
+                if not await can_push():
+                    break
                 await websocket.send_json({"event": "pong", "ts": _now_iso()})
     except WebSocketDisconnect:
         pass

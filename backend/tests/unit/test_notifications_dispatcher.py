@@ -192,6 +192,10 @@ def test_file_comments_mention_event_is_registered() -> None:
 # ── B6: notifications_ws_hub fan-out ──────────────────────────────────────
 
 
+async def _allow_push() -> bool:
+    return True
+
+
 @pytest.mark.asyncio
 async def test_ws_hub_push_fans_out_to_every_socket_for_user() -> None:
     """Every open socket for a user receives the same push payload."""
@@ -210,8 +214,8 @@ async def test_ws_hub_push_fans_out_to_every_socket_for_user() -> None:
 
     ws_a = _StubSocket(captured)
     ws_b = _StubSocket(captured_b)
-    await hub.join(uid, ws_a)
-    await hub.join(uid, ws_b)
+    await hub.join(uid, ws_a, can_push=_allow_push)
+    await hub.join(uid, ws_b, can_push=_allow_push)
     assert hub.subscriber_count(uid) == 2
 
     sent = await hub.push_to_user(uid, {"event": "notification.created", "data": {"x": 1}})
@@ -246,8 +250,8 @@ async def test_ws_hub_dead_socket_scrub() -> None:
 
     live = _LiveSocket()
     dead = _DeadSocket()
-    await hub.join(uid, live)
-    await hub.join(uid, dead)
+    await hub.join(uid, live, can_push=_allow_push)
+    await hub.join(uid, dead, can_push=_allow_push)
     assert hub.subscriber_count(uid) == 2
 
     sent = await hub.push_to_user(uid, {"event": "test"})

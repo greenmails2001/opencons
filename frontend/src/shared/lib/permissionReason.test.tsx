@@ -5,8 +5,21 @@ import { fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { Button } from '@/shared/ui/Button';
 import { useAuthStore } from '@/stores/useAuthStore';
 import { roleAtLeast, usePermissionReason, useRoleReason } from './permissionReason';
+import { useHasPermission } from './permissionGates';
+import { useRoleGate } from './useRoleGate';
 
 describe('usePermissionReason', () => {
+  it('does not offer native role capabilities after Managed admission is closed', () => {
+    useAuthStore.setState({ userRole: 'manager', authzMode: 'MANAGED' });
+    try {
+      expect(renderHook(() => useHasPermission('contracts.delete')).result.current).toBe(false);
+      expect(renderHook(() => useRoleGate('manager')).result.current.allowed).toBe(false);
+      expect(renderHook(() => usePermissionReason('contracts.delete')).result.current)
+        .toContain('Managed');
+    } finally {
+      useAuthStore.setState({ authzMode: null });
+    }
+  });
   it('names who can act when the role falls short, and nothing when it passes', () => {
     useAuthStore.setState({ userRole: 'viewer' } as never);
     const viewer = renderHook(() => usePermissionReason('contracts.delete'));

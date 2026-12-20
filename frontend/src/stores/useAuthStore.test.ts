@@ -112,6 +112,28 @@ describe('useAuthStore', () => {
       vi.unstubAllGlobals();
     });
 
+    it('verifies the refreshed session when the stored access token has expired', async () => {
+      localStorage.setItem('oe_access_token', 'old_access');
+      localStorage.setItem('oe_refresh_token', 'old_refresh');
+      const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/auth/refresh/')) {
+          return Response.json({ access_token: 'new_access', refresh_token: 'new_refresh' });
+        }
+        if (new Headers(init?.headers).get('Authorization') === 'Bearer new_access') {
+          return Response.json({ role: 'editor', authz_mode: 'MANAGED' });
+        }
+        return new Response(null, { status: 401 });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      useAuthStore.getState().loadFromStorage();
+      expect(useAuthStore.getState().authzStatus).toBe('checking');
+      await useAuthStore.getState().syncRoleFromServer();
+      await vi.waitFor(() => expect(useAuthStore.getState().authzStatus).toBe('ready'));
+      expect(useAuthStore.getState().authzMode).toBe('MANAGED');
+      expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/auth/refresh/'))).toHaveLength(1);
+    });
+
     it('returns null and does not log out when no refresh token is stored', async () => {
       const token = await useAuthStore.getState().refreshAccessToken();
       expect(token).toBeNull();
@@ -119,10 +141,10 @@ describe('useAuthStore', () => {
 
     it('rotates tokens on success and keeps the remember=true tier', async () => {
       useAuthStore.getState().setTokens('old_access', 'old_refresh', true, 'user@example.com');
-      const fetchMock = vi.fn().mockResolvedValue({
+      const fetchMock = vi.fn<typeof fetch>().mockResolvedValue({
         ok: true,
         json: async () => ({ access_token: 'new_access', refresh_token: 'new_refresh' }),
-      });
+      } as Response);
       vi.stubGlobal('fetch', fetchMock);
 
       const token = await useAuthStore.getState().refreshAccessToken();
@@ -132,7 +154,7 @@ describe('useAuthStore', () => {
       // remember=true → tokens live in localStorage, not sessionStorage.
       expect(localStorage.getItem('oe_access_token')).toBe('new_access');
       expect(localStorage.getItem('oe_refresh_token')).toBe('new_refresh');
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls.filter(([url]) => url === '/api/v1/users/auth/refresh/')).toHaveLength(1);
       expect(fetchMock).toHaveBeenCalledWith(
         '/api/v1/users/auth/refresh/',
         expect.objectContaining({ method: 'POST' }),
@@ -153,10 +175,10 @@ describe('useAuthStore', () => {
 
     it('coalesces concurrent refreshes into a single network call', async () => {
       useAuthStore.getState().setTokens('old_access', 'old_refresh', false, 'user@example.com');
-      const fetchMock = vi.fn().mockResolvedValue({
+      const fetchMock = vi.fn<typeof fetch>().mockResolvedValue({
         ok: true,
         json: async () => ({ access_token: 'new_access', refresh_token: 'new_refresh' }),
-      });
+      } as Response);
       vi.stubGlobal('fetch', fetchMock);
 
       const [a, b, c] = await Promise.all([
@@ -168,7 +190,7 @@ describe('useAuthStore', () => {
       expect(a).toBe('new_access');
       expect(b).toBe('new_access');
       expect(c).toBe('new_access');
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls.filter(([url]) => url === '/api/v1/users/auth/refresh/')).toHaveLength(1);
     });
   });
 });

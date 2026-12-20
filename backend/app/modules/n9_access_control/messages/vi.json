@@ -1,0 +1,26 @@
+{
+  "errors": {
+    "admin_required": "Chỉ quản trị viên native được quản lý chính sách truy cập.",
+    "not_found": "Không tìm thấy đối tượng chính sách truy cập.",
+    "revision_conflict": "Chính sách truy cập đã thay đổi; hãy tải lại trước khi thử lại.",
+    "policy_unavailable": "Chính sách truy cập hiện không khả dụng.",
+    "module_unknown": "Mô-đun đã chọn chưa được đăng ký.",
+    "member_ineligible": "Một thành viên đang hoạt động không đủ Native Role cho Base Role của Profile.",
+    "name_conflict": "Đã có đối tượng chính sách cùng tên.",
+    "profile_base_admin": "Không được dùng Native Admin làm Base Role của Profile.",
+    "profile_base_invalid": "Base Role của Profile không được hỗ trợ.",
+    "native_role_invalid": "Native Role không xác định.",
+    "permission_selection_invalid": "Danh sách quyền được chọn không hợp lệ.",
+    "permission_unknown": "Quyền được chọn chưa được đăng ký.",
+    "permission_protected": "Không được ủy quyền quản trị native qua Profile.",
+    "permission_above_ceiling": "Quyền được chọn vượt Base Role của Profile.",
+    "subject_native_admin": "Native Admin không thể là đối tượng Managed.",
+    "subject_role_unsupported": "Native Role chưa được hỗ trợ để đưa vào Managed.",
+    "subject_role_ineligible": "Base Role của Profile vượt Native Role của người dùng.",
+    "profile_change_null": "Thay đổi Profile không được là null.",
+    "profile_unavailable": "Profile được chọn không khả dụng để gán.",
+    "capability_unsupported": "Phạm vi và giới hạn quyền của Group chưa được hỗ trợ.",
+    "group_change_null": "Thay đổi Group không được là null.",
+    "members_unavailable": "Một người dùng được chọn không đủ điều kiện tham gia Group."
+  }
+}

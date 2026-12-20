@@ -1,0 +1,26 @@
+{
+  "errors": {
+    "admin_required": "Only native administrators may manage access policy.",
+    "not_found": "Access policy object was not found.",
+    "revision_conflict": "Access policy changed; reload before trying again.",
+    "policy_unavailable": "Access policy is unavailable.",
+    "module_unknown": "Selected module is not registered.",
+    "member_ineligible": "An active member is not eligible for the Profile Base Role.",
+    "name_conflict": "A policy object with this name already exists.",
+    "profile_base_admin": "Native Admin cannot be a Profile Base Role.",
+    "profile_base_invalid": "Profile Base Role is unsupported.",
+    "native_role_invalid": "Native Role is unknown.",
+    "permission_selection_invalid": "Permission selection is invalid.",
+    "permission_unknown": "Selected permission is not registered.",
+    "permission_protected": "Native administrative permission cannot be delegated.",
+    "permission_above_ceiling": "Selected permission exceeds the Profile Base Role.",
+    "subject_native_admin": "Native Admin cannot be a Managed subject.",
+    "subject_role_unsupported": "Native Role is unsupported for Managed enrollment.",
+    "subject_role_ineligible": "Profile Base Role exceeds the subject Native Role.",
+    "profile_change_null": "Profile changes cannot be null.",
+    "profile_unavailable": "A selected Profile is unavailable for assignment.",
+    "capability_unsupported": "Group scope and permission caps are not supported yet.",
+    "group_change_null": "Group changes cannot be null.",
+    "members_unavailable": "A selected user is not eligible for Group membership."
+  }
+}

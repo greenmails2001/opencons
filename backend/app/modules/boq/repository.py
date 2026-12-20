@@ -42,6 +42,22 @@ from app.modules.boq.models import (
 # and cuts those reads to a single query.
 _POSITION_NOLOAD_TREE = (noload(Position.children), noload(Position.parent))
 
+
+def managed_boq_visibility(project_id, user_id: uuid.UUID):
+    """Exclude bills containing a hidden section until section-level totals are supported."""
+    from app.modules.teams.access import team_visible_record
+
+    hidden_section = (
+        select(Position.id)
+        .where(
+            Position.boq_id == BOQ.id,
+            ~team_visible_record(project_id, "boq_section", Position.id, user_id),
+        )
+        .correlate(BOQ)
+        .exists()
+    )
+    return team_visible_record(project_id, "boq", BOQ.id, user_id) & ~hidden_section
+
 # Code points outside ASCII whose Unicode case fold is nothing but ASCII
 # letters: the two sharp s, the long s, the Kelvin sign and the seven Latin
 # ligatures. A stored resource code spelled with one of them ("STRAẞE") equals
@@ -177,6 +193,7 @@ class BOQRepository:
         *,
         offset: int = 0,
         limit: int = 50,
+        visibility_user: uuid.UUID | None = None,
     ) -> tuple[list[BOQ], int]:
         """List BOQs for a project with pagination. Returns (boqs, total_count).
 
@@ -192,6 +209,8 @@ class BOQRepository:
         carry NULL, so nothing that is listed today stops being listed.
         """
         base = select(BOQ).where(BOQ.project_id == project_id, _IN_BILL_REGISTER)
+        if visibility_user is not None:
+            base = base.where(managed_boq_visibility(project_id, visibility_user))
 
         # Count
         count_stmt = select(func.count()).select_from(base.subquery())
@@ -215,6 +234,7 @@ class BOQRepository:
         *,
         offset: int = 0,
         limit: int = 50,
+        visibility_user: uuid.UUID | None = None,
     ) -> dict[uuid.UUID, list[BOQ]]:
         """The bill register of several projects, paginated per project, in one query.
 
@@ -239,9 +259,10 @@ class BOQRepository:
             return {}
 
         place = func.row_number().over(partition_by=BOQ.project_id, order_by=_BILL_REGISTER_ORDER).label("place")
-        ranked = (
-            select(BOQ.id.label("boq_id"), place).where(BOQ.project_id.in_(project_ids), _IN_BILL_REGISTER).subquery()
-        )
+        candidates = select(BOQ.id.label("boq_id"), place).where(BOQ.project_id.in_(project_ids), _IN_BILL_REGISTER)
+        if visibility_user is not None:
+            candidates = candidates.where(managed_boq_visibility(BOQ.project_id, visibility_user))
+        ranked = candidates.subquery()
         stmt = (
             select(BOQ)
             .join(ranked, ranked.c.boq_id == BOQ.id)

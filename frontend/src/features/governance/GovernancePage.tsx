@@ -30,6 +30,7 @@ import { Breadcrumb, DismissibleInfo, IntroRichText, ModuleGuideButton } from '@
 import { PageHeader } from '@/shared/ui/PageHeader';
 import { useTabKeyboardNav } from '@/shared/hooks/useTabKeyboardNav';
 import { PermissionsMatrixPage } from '@/features/admin/PermissionsMatrixPage';
+import { AccessControlPanel } from '@/features/n9-access-control/AccessControlPanel';
 import { ApprovalRoutesPage } from '@/features/approval-routes';
 import { ValidationRulesSettingsPage } from '@/features/property-dev';
 import { governanceGuide } from './governanceGuide';
@@ -189,7 +190,12 @@ export function GovernancePage() {
         id={`governance-panel-${activeTab}`}
         aria-labelledby={`governance-tab-${activeTab}`}
       >
-        {activeTab === 'permissions' && <PermissionsMatrixPage />}
+        {activeTab === 'permissions' && (
+          <div className="space-y-6">
+            <AccessControlPanel />
+            <PermissionsMatrixPage />
+          </div>
+        )}
         {activeTab === 'approvals' && <ApprovalRoutesPage />}
         {activeTab === 'validation' && <ValidationRulesSettingsPage />}
       </div>

@@ -398,10 +398,12 @@ async def test_export_zip_handler_writes_a_downloadable_archive(client: AsyncCli
     from app.database import async_session_factory
     from app.modules.photos.jobs import export_zip_handler
 
-    _, header = admin_auth
+    actor_id, header = admin_auth
     photo = (await _upload(client, header, project_id, caption="Export me")).json()["items"][0]
     run = await submit_job("photos.export_zip.test", {"project_id": project_id})
-    result = await export_zip_handler(run, {"project_id": project_id, "photo_ids": [photo["id"]]})
+    result = await export_zip_handler(
+        run, {"project_id": project_id, "photo_ids": [photo["id"]], "requested_by": actor_id}
+    )
     assert result["photo_count"] == 1
 
     from app.core.job_run import JobRun

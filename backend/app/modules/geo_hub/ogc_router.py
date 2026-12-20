@@ -40,14 +40,13 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 
 from app.dependencies import (
     RequirePermissionOrApiKey,
     SessionDep,
-    get_optional_user_payload,
-    resolve_api_key_principal,
+    get_permission_bearer_payload,
 )
 from app.modules.geo_hub.ogc_features import (
     COLLECTIONS,
@@ -89,15 +88,11 @@ class _GeoReadPrincipal(RequirePermissionOrApiKey):
     async def __call__(  # type: ignore[override]
         self,
         request: Request,
-        payload: Annotated[dict[str, Any] | None, Depends(get_optional_user_payload)],
+        payload: Annotated[dict[str, Any] | None, Depends(get_permission_bearer_payload)],
+        response: Response,
+        session: SessionDep,
     ) -> dict[str, Any]:
-        if payload is not None:
-            self._authorize(payload.get("role", "") or "", payload.get("permissions", []))
-            return payload
-        principal = await resolve_api_key_principal(request)
-        role = getattr(principal.user, "role", "") or ""
-        self._authorize(role, None, principal.scopes)
-        return {"sub": str(principal.user.id), "role": role, "permissions": []}
+        return await self.authorized_payload(request, payload, response, session)
 
 
 _require_geo_read = _GeoReadPrincipal("geo_hub.read")

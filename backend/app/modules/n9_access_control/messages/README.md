@@ -1,0 +1,1 @@
+N9 access-control backend messages use the native MessageBundle. English and Vietnamese are translated here. Other supported locales intentionally carry the same complete English key set as an explicit fallback until reviewed translations exist; no key is missing. UI locale work belongs to T34–T38.

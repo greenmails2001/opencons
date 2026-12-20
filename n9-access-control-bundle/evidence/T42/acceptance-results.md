@@ -1,0 +1,55 @@
+# T42 acceptance results - 2026-12-20
+
+Scope: current source on the Vite development preview at loopback isolated port, with the isolated packaged synthetic pilot backend at loopback isolated port. Desktop viewport was 1280 x 800 and mobile was 390 x 844. Original pilot at isolated port contains the older frontend; revised packaged browser ran at isolated port, and the final restart-fixed candidate runs at isolated port with matching frontend SHA-256. The current acceptance matrix contains 29 cases, including the restart defect found during package verification.
+
+## Defects and remediation
+
+- UI-05: an explicit selected key under a None cap was silently ineffective. Show an accessible, module-specific message and preserve the explicit selection. Do not broaden the cap on selecting a key.
+- UI-04: search forced expansion despite the disclosure control appearing actionable. Disable that control only while search forces it open.
+- UI-09: profile inputs and cancel remained active while saving; errors appeared both in the dialog and on the page. Guard submission, disable inputs and cancel during save, and clear the dialog mutation error on dismissal.
+- UI-08: after removing an assigned profile the selected scope target could remain stale. Resolve the scope against currently assigned IDs. Replace the project multi-select with native compact table and checkboxes. Preserve unavailable selected projects/profiles explicitly.
+- UI-11: module row could overflow at narrow widths. Use the shared native ModuleAccessRow with flex wrapping and the existing theme typography and button styles.
+
+Regression before changes: 3 failures in 7 tests. After changes: 23 passed in 7 files covering N9, native user feature, and permission gates. Targeted TypeScript passed. Backend and disposable PostgreSQL: 1,005 passed and 1 skipped.
+
+- OPS-02: startup skipped an explicitly enabled opt-in module because the native module loader only applied persisted disabled states. A fresh-process regression reproduced the defect before the fix. The loader now reapplies persisted enabled states for compatible discovered modules, retaining manifest defaults when no persisted state exists.
+
+Raw logs, image metadata, deployment details and test-account identifiers are retained in the internal workspace.
+
+## Acceptance status
+
+| Case | Status | Evidence |
+|---|---|---|
+| UI-01 | Partial | Native Permissions Matrix rendered on the isolated port candidate. Native edit toggle and module-level edit controls worked, then edit mode was closed. No role mutation was exercised. |
+| UI-02 | Pass (packaged) | Native Module Access for Pilot Editor showed LEGACY with the compact preview table. projects.read was ALLOW for Pilot project and DENY_NATIVE for Other project. |
+| UI-03 | Pass (packaged) | Ticked Projects, verified no implicit permission, checked projects.read, saved the synthetic Profile and reopened it with the permission checked. |
+| UI-04 | Pass (packaged) | Searched projects.read, retained selected state, and found only the matching key. Disclosure remained expanded and disabled while searching. |
+| UI-05 | Pass (packaged) | Switching Projects to None retained the explicit check and added an accessible inactive notice. Returning to View removed the notice. |
+| UI-06 | Pass (packaged) | Viewer could read but could not select projects.update. Editor could select update. Returning to Viewer cleared update and kept read. |
+| UI-07 | Pass (packaged) | Saved two Profile assignments and one synthetic member on a temporary Group. Closing/reopening Group showed both Profiles and member still selected. |
+| UI-08 | Pass (packaged) | Saved Pilot project for the specific Profile assignment, HTTP 200. Closing/reopening and selecting the assignment restored the project check. Restrictions started collapsed. |
+| UI-09 | Pass (packaged + regression) | Duplicate Profile name rejected with a single settled inline error. Cancel removed it and reopened a blank editor. Pending action guard also passed regression. |
+| UI-10 | Pass (packaged) | Native Settings Light and Dark switched the Profile table surface and text. Both used Inter Variable. |
+| UI-11 | Pass (packaged) | On final packaged UI at 390px: document width 382px, dialog scroll/client 380px and four native levels present. Preview additionally measured all controls within the viewport; all four Projects levels fit (row x=19.75 to 362.25). Group card client and scroll width both 350px, buttons 26.25px. |
+| UI-12 | Pass (packaged) | Fixed WideModal registration order after the initial focus restoration failure. Verified Tab and Shift+Tab wrap, Escape closes, and focus returns to New profile on isolated port. See focus-restore-before.log and focus-restore-after.log (52 tests passed). |
+| FE-01 | Pass (targeted) | frontend-expanded-final.log and typecheck-final.log, exit 0. |
+| FE-02 | Pass | Rebuilt after focus fix, exit 0. Published isolated image tag opencons:n9-t42-final-ui. Container index SHA-256 matches the build. See final-ui-build.log and final-ui-index.sha256. |
+| BE-01 | Pass (suite) | Registry, ceiling and cap coverage passed in backend-regression.log. |
+| BE-02 | Pass (suite) | Group provenance and complete-grant evaluation passed in backend-regression.log. |
+| BE-03 | Pass (suite) | Revision, lifecycle and revocation coverage passed in backend-regression.log. |
+| BE-04 | Partial | T39 channel/adversarial coverage; unsupported managed business routes remain blocked. |
+| API-01 | Pass (pilot) | Mounted canonical and underscore catalog URLs passed. Profile creation and Group assignments round-tripped through the final candidate UI and mounted API. |
+| API-02 | Pass | HTTP admin catalog refused for Legacy Editor and only Pilot project visible. |
+| API-03 | Pass | Allowed project preview includes group/profile provenance; foreign project denied; mode remains Legacy. |
+| API-04 | Pass | Real isolated pilot: two profiles assigned, stale revision rejected 409 and invalid bulk membership rejected 422 with unchanged policy. Temporary synthetic group deactivated. |
+| API-05 | Blocked for serving | Enrollment request 501 and mode unchanged as designed; actual managed business operation not available. |
+| DB-01 | Pass (pilot) | Fresh read-only transaction in synthetic pilot database reports n9ac03_registry_state, 11 tables, Pilot group has 2 Profiles and 1 member, zero Managed accounts. See db-acceptance.log. |
+| DB-02 | Pass (suite) | Both N9 migration test modules passed in the disposable PostgreSQL regression. Mounted API-04 separately checked atomicity and stale revisions. |
+| DB-03 | Prior evidence | T40 verified owned PG dump/restore with fixture policies; T42 dry run passed. |
+| OPS-01 | Pass (pilot) | isolated pilot container at isolated port, digest in final-ui-image-id.txt. Verified health 262/262 modules, DB and frontend. Old pilot at isolated port, DEV and other UAT healthy. |
+| OPS-02 | Pass (pilot) | Initial container restart reproduced 261/262 loaded and required manual enable; regression failed before fix and 20 loader/state tests passed after. Replacement container loaded N9 on fresh boot from persisted native enablement. See restart-before.log, restart-after.log and acceptance-restart-verify.log. |
+| DOC-01 | Deferred | Re-record only after UI acceptance on the revised packaged artifact. |
+
+Browser navigation succeeded after a retry. The final candidate at isolated port passed the focus and mobile reruns. Native matrix write, Managed serving and final documentation are open. All documentation/recordings from earlier revisions are historical. No new guide was recorded while the acceptance cases remain open.
+
+Follow-up packaged browser run at isolated port used a temporary synthetic Profile and Group. Both were deactivated through native N9 endpoints after the run (HTTP 200). The existing Pilot Group was used read-only.

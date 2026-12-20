@@ -836,7 +836,13 @@ class PhotosService:
     # ── AI ──────────────────────────────────────────────────────────────
 
     async def analyze(
-        self, photo: ProjectPhoto, kinds: list[str], user_id: str, *, caller: AICaller | None = None
+        self,
+        photo: ProjectPhoto,
+        kinds: list[str],
+        user_id: str,
+        *,
+        caller: AICaller | None = None,
+        check_authority: Callable[[], Awaitable[None]] | None = None,
     ) -> list[PhotoAISuggestion]:
         """Ask the vision model about one photo and store what it proposes as pending.
 
@@ -863,9 +869,13 @@ class PhotosService:
             if link.target_kind in ("boq_position", "schedule_activity"):
                 linked.setdefault(link.target_kind, []).append(link.target_id)
         prompt = ai_prompt(wanted, linked)
+        if check_authority is not None:
+            await check_authority()
         raw, provider, model = await (caller or _default_ai_caller)(
             self.session, user_id, prompt, base64.b64encode(small).decode("ascii")
         )
+        if check_authority is not None:
+            await check_authority()
         from app.modules.ai.ai_client import extract_json
 
         try:

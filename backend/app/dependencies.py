@@ -20,6 +20,7 @@ from collections import OrderedDict
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import TYPE_CHECKING, Annotated, Any
 
 if TYPE_CHECKING:
@@ -33,6 +34,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import HTTPConnection
 
 from app.core.jwt_keys import decode_jwt
+from app.core.managed_permission import (
+    ApiKeyFacts,
+    JwtFacts,
+    VerifiedJwtPayload,
+    guard_managed_http_admission,
+    parse_subject,
+    restrict_verified_permission,
+)
 
 # Stable DI container revision tag - fixed at design time so the
 # rate-limiter and the auth middleware can detect a binary skew
@@ -324,6 +333,7 @@ async def reject_revoked_session(
 async def get_current_user_payload(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
     settings: SettingsDep,
+    request: HTTPConnection = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     """Extract and validate the current user from the Authorization header.
 
@@ -338,7 +348,17 @@ async def get_current_user_payload(
             detail="Not authenticated",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    payload = decode_access_token(credentials.credentials, settings)
+    token = credentials.credentials
+    if request is not None:
+        # The mandatory and combined dependencies can authenticate the same bearer separately.
+        fingerprint = sha256(token.encode()).digest()
+        cached = getattr(request.state, "verified_bearer", None)
+        if cached is not None:
+            cached_fingerprint, authenticated = cached
+            if cached_fingerprint != fingerprint:
+                raise HTTPException(status_code=401, detail="Bearer credential changed within request")
+            return authenticated
+    payload = decode_access_token(token, settings)
 
     # Re-hydrate role + permissions from the database and check that the
     # token was issued AFTER the user's last password change.
@@ -351,40 +371,31 @@ async def get_current_user_payload(
     # permission revocations take effect immediately AND role claims in a
     # forged token have no effect unless the DB actually grants them.
     iat = payload.get("iat")
-    user_sub = payload.get("sub")
-    if user_sub:
-        try:
-            from uuid import UUID
+    user_id = parse_subject(payload.get("sub"))
+    try:
+        from app.core.permissions import permission_registry
+        from app.modules.users.models import User as _UserModel
 
-            from app.core.permissions import permission_registry
-            from app.modules.users.models import User as _UserModel
-
-            async with async_session_factory() as session:
-                user = await session.get(_UserModel, UUID(str(user_sub)))
-                if user is None or not user.is_active:
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="User not found or inactive",
-                    )
-                # Overwrite self-asserted claims with canonical DB state.
-                payload["role"] = user.role
-                payload["permissions"] = permission_registry.get_role_permissions(user.role)
-
-                reject_token_issued_before_password_change(iat, user.password_changed_at)
-                await reject_revoked_session(session, payload.get("sid"), user.id)
-        except HTTPException:
-            raise
-        except Exception:
-            # If DB is genuinely unreachable we must fail closed: a request
-            # that cannot be re-authorised against the DB must not be
-            # granted admin-bypass based on untrusted JWT claims.
-            logger.exception("Failed to re-hydrate user from DB during auth")
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Authentication service temporarily unavailable",
-            ) from None
-
-    return payload
+        async with async_session_factory() as session:
+            user = await session.get(_UserModel, user_id)
+            if user is None or not user.is_active or user.deleted_at is not None:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found or inactive")
+            reject_token_issued_before_password_change(iat, user.password_changed_at)
+            await reject_revoked_session(session, payload.get("sid"), user.id)
+            native_permissions = permission_registry.get_role_permissions(user.role)
+            facts = JwtFacts(user.id, user.role, iat, payload.get("sid"), tuple(native_permissions))
+            authenticated = VerifiedJwtPayload(payload, facts)
+            if request is not None:
+                request.state.verified_permission_subject = facts
+                request.state.verified_bearer = (fingerprint, authenticated)
+            return authenticated
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Failed to re-hydrate user from DB during auth")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Authentication service temporarily unavailable"
+        ) from None
 
 
 async def get_current_user_id(
@@ -447,13 +458,14 @@ async def verify_user_exists_and_active(
 
     async with async_session_factory() as session:
         user = await session.get(_UserModel, uid)
-        if user is None or not user.is_active:
+        if user is None or not user.is_active or user.deleted_at is not None:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="User not found or inactive",
             )
         reject_token_issued_before_password_change(issued_at, user.password_changed_at)
         await reject_revoked_session(session, session_id, user.id)
+        await guard_managed_http_admission(session, JwtFacts(user.id, user.role, issued_at, session_id, ()))
         return user
 
 
@@ -479,6 +491,7 @@ async def _optional_bearer_token(conn: HTTPConnection) -> str | None:
 async def get_optional_user_payload(
     token: Annotated[str | None, Depends(_optional_bearer_token)],
     settings: SettingsDep,
+    conn: HTTPConnection = None,  # type: ignore[assignment]
 ) -> dict[str, Any] | None:
     """Like get_current_user_payload but returns None if no token provided.
 
@@ -493,18 +506,32 @@ async def get_optional_user_payload(
     if token is None:
         return None
     try:
-        payload = decode_access_token(token, settings)
-        await verify_user_exists_and_active(
-            payload["sub"],
-            issued_at=payload.get("iat"),
-            session_id=payload.get("sid"),
+        return await get_current_user_payload(
+            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token), settings, conn
         )
-        return payload
-    except HTTPException:
-        return None
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            return None
+        raise
 
 
 # ── API-key auth (additive, JWT stays primary) ─────────────────────────────
+
+
+async def get_permission_bearer_payload(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    settings: SettingsDep,
+    request: Request,
+) -> dict[str, Any] | None:
+    """Only a missing or natively invalid bearer may select the API-key door."""
+    if credentials is None:
+        return None
+    try:
+        return await get_current_user_payload(credentials, settings, request)
+    except HTTPException as exc:
+        if exc.status_code == 401:
+            return None
+        raise
 
 
 @dataclass(frozen=True)
@@ -521,6 +548,7 @@ class ApiKeyPrincipal:
     #: The key's per-minute ceiling and what is left of it, for the rate-limit headers.
     rate_limit: int | None = None
     rate_remaining: int | None = None
+    facts: ApiKeyFacts | None = None
 
 
 def key_scopes_allow(
@@ -603,7 +631,7 @@ async def resolve_api_key_principal(
             )
         scopes = list(api_key.permissions or [])
         user = await session.get(_UserModel, api_key.user_id)
-        if user is None or not user.is_active:
+        if user is None or not user.is_active or user.deleted_at is not None:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="User not found or inactive",
@@ -614,6 +642,10 @@ async def resolve_api_key_principal(
 
         if not ip_allowed(client_ip(request), api_key.allowed_cidrs):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="api_key.ip_denied")
+
+        facts = ApiKeyFacts(user.id, user.role, tuple(scopes))
+        if isinstance(request, Request) and getattr(request.state, "managed_http_admission_required", False):
+            await guard_managed_http_admission(session, facts)
 
         limit = api_key.rate_limit_per_min or api_key_limiter.max_requests
         bucket = f"key:{api_key.id}"
@@ -630,7 +662,9 @@ async def resolve_api_key_principal(
             )
         # Last use and the request count go in one UPDATE, only for a request that was let through.
         await APIKeyRepository(session).update_last_used(api_key.id)
-        return ApiKeyPrincipal(user=user, scopes=scopes, rate_limit=limit, rate_remaining=remaining)
+        if isinstance(request, Request):
+            request.state.verified_permission_subject = facts
+        return ApiKeyPrincipal(user=user, scopes=scopes, rate_limit=limit, rate_remaining=remaining, facts=facts)
 
 
 async def get_user_from_api_key(
@@ -670,7 +704,42 @@ class RequirePermission:
     async def __call__(
         self,
         payload: Annotated[dict[str, Any], Depends(get_current_user_payload)],
+        request: Request = None,  # type: ignore[assignment]
+        session: Annotated[AsyncSession, Depends(get_session, scope="function")] = None,  # type: ignore[assignment]
     ) -> None:
+        if isinstance(payload, VerifiedJwtPayload):
+            facts = payload.facts
+            if request is not None and getattr(request.state, "verified_permission_subject", None) is not facts:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Verified user required")
+            if session is None:
+                # Direct native calls have no mounted endpoint contract.
+                async with async_session_factory() as direct_session:
+                    managed = await restrict_verified_permission(direct_session, facts, None, self.permission)
+            else:
+                managed = await restrict_verified_permission(session, facts, request, self.permission)
+            if managed:
+                return
+        elif request is not None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Verified user required")
+
+        self.check_native(payload)
+
+    async def restrict_after_native(
+        self, payload: dict[str, Any], request: Request, session: AsyncSession
+    ) -> None:
+        """Apply the overlay after a caller has enforced its native exception."""
+        if not isinstance(payload, VerifiedJwtPayload):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Verified user required")
+        facts = payload.facts
+        if getattr(request.state, "verified_permission_subject", None) is not facts:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Verified user required")
+        await restrict_verified_permission(session, facts, request, self.permission)
+
+    def check_native(self, payload: dict[str, Any]) -> None:
+        """Evaluate the native permission separately from any exception or overlay."""
+        if isinstance(payload, VerifiedJwtPayload):
+            facts = payload.facts
+            payload = {"sub": str(facts.user_id), "role": facts.native_role, "permissions": facts.native_permissions}
         permissions: list[str] = payload.get("permissions", [])
         role: str = payload.get("role", "")
 
@@ -729,6 +798,27 @@ class RequirePermission:
             )
 
 
+class RequireOptionalPermission:
+    """Authorize the authenticated branch of an explicitly public HTTP operation."""
+
+    def __init__(self, permission: str) -> None:
+        self.require_permission = RequirePermission(permission)
+
+    async def __call__(
+        self,
+        request: Request,
+        token: Annotated[str | None, Depends(_optional_bearer_token)],
+        settings: SettingsDep,
+        session: Annotated[AsyncSession, Depends(get_session, scope="function")],
+    ) -> dict[str, Any] | None:
+        if token is None and "Authorization" not in request.headers:
+            return None
+        credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token) if token is not None else None
+        payload = await get_current_user_payload(credentials, settings, request)
+        await self.require_permission(payload, request, session)
+        return payload
+
+
 class RequirePermissionOrApiKey:
     """Permission gate that accepts either a JWT bearer or an ``X-API-Key``.
 
@@ -764,34 +854,64 @@ class RequirePermissionOrApiKey:
     async def __call__(
         self,
         request: Request,
-        payload: Annotated[dict[str, Any] | None, Depends(get_optional_user_payload)],
+        payload: Annotated[dict[str, Any] | None, Depends(get_permission_bearer_payload)],
         response: Response = None,  # type: ignore[assignment]
+        session: Annotated[AsyncSession, Depends(get_session, scope="function")] = None,  # type: ignore[assignment]
     ) -> str:
-        # Interactive caller: a valid bearer token was presented. Attribute the
-        # work to the JWT subject, exactly as RequirePermission would gate it.
-        if payload is not None:
-            self._authorize(payload.get("role", "") or "", payload.get("permissions", []))
-            return str(payload["sub"])
-        # Headless caller: no usable bearer token, so require a valid X-API-Key.
-        # Its own 401 (missing / unknown / expired key, or inactive owner)
-        # propagates unchanged; a valid key resolves to its owner and scopes.
-        principal = await resolve_api_key_principal(request)
-        if response is not None and principal.rate_limit is not None:
-            response.headers["X-RateLimit-Limit"] = str(principal.rate_limit)
-            response.headers["X-RateLimit-Remaining"] = str(principal.rate_remaining or 0)
-        self._authorize(getattr(principal.user, "role", "") or "", None, principal.scopes)
-        # The global request dependency saw no bearer token and bound an
-        # anonymous reader; an API key reads cost items as the key's owner.
-        from app.core import cost_scope
+        principal = await self.authorized_payload(request, payload, response, session)
+        return str(principal["sub"])
 
-        if cost_scope.in_request():
-            cost_scope.bind_caller(principal.user.id)
-        return str(principal.user.id)
+    async def authorized_payload(
+        self, request: Request, payload: dict[str, Any] | None, response: Response | None, session: AsyncSession | None
+    ) -> dict[str, Any]:
+        """Apply the native gate, then restrict the same verified owner and credential."""
+        mounted = isinstance(request, Request)
+        if payload is not None:
+            if not mounted and not isinstance(payload, VerifiedJwtPayload):
+                # Historical direct native helper. A real HTTP request requires authenticated facts.
+                self._authorize(payload.get("role", "") or "", payload.get("permissions", []))
+                return payload
+            if not isinstance(payload, VerifiedJwtPayload):
+                raise HTTPException(401, "Verified user required")
+            facts = payload.facts
+            self._authorize(facts.native_role, facts.native_permissions)
+            result = dict(
+                payload, sub=str(facts.user_id), role=facts.native_role, permissions=list(facts.native_permissions)
+            )
+        else:
+            principal = await resolve_api_key_principal(request)
+            if response is not None and principal.rate_limit is not None:
+                response.headers["X-RateLimit-Limit"] = str(principal.rate_limit)
+                response.headers["X-RateLimit-Remaining"] = str(principal.rate_remaining or 0)
+            if mounted and not isinstance(principal.facts, ApiKeyFacts):
+                raise HTTPException(401, "Verified key required")
+            facts = principal.facts
+            role = facts.native_role if facts is not None else principal.user.role
+            scopes = facts.key_scopes if facts is not None else principal.scopes
+            user_id = facts.user_id if facts is not None else principal.user.id
+            self._authorize(role, None, scopes)
+            result = {"sub": str(user_id), "role": role, "permissions": []}
+
+        if mounted:
+            if facts is None or getattr(request.state, "verified_permission_subject", None) is not facts:
+                raise HTTPException(401, "Verified credential required")
+            if session is None:
+                raise HTTPException(503, "Access policy session unavailable")
+            await restrict_verified_permission(session, facts, request, self.permission)
+        elif isinstance(payload, VerifiedJwtPayload):
+            raise HTTPException(401, "Verified request required")
+
+        if payload is None:
+            from app.core import cost_scope
+
+            if cost_scope.in_request():
+                cost_scope.bind_caller(user_id)
+        return result
 
     def _authorize(
         self,
         role: str,
-        permissions: list[str] | None,
+        permissions: Sequence[str] | None,
         key_scopes: Sequence[str] | None = None,
     ) -> None:
         """Apply the shared role->permission check; raise 403 when it fails.
@@ -1114,6 +1234,27 @@ SessionDep = Annotated[AsyncSession, Depends(get_session, scope="function")]
 CurrentUserPayload = Annotated[dict[str, Any], Depends(get_current_user_payload)]
 CurrentUserId = Annotated[str, Depends(get_current_user_id)]
 OptionalUserPayload = Annotated[dict[str, Any] | None, Depends(get_optional_user_payload)]
+
+
+async def managed_http_admission(conn: HTTPConnection, payload: OptionalUserPayload) -> None:
+    """Check verified HTTP credentials at their native authentication doors."""
+    if conn.scope["type"] != "http":
+        return
+    conn.state.managed_http_admission_required = True
+    if not isinstance(payload, VerifiedJwtPayload):
+        return
+    facts = payload.facts
+    if getattr(conn.state, "verified_permission_subject", None) is not facts:
+        raise HTTPException(401, "Verified user required")
+    from app.modules.users.router import get_me, list_my_sessions, revoke_my_session
+
+    # The native handler derives its owner from the same verified bearer.
+    endpoint, method = conn.scope.get("endpoint"), conn.scope.get("method")
+    self_service = (method == "GET" and endpoint in (get_me, list_my_sessions)) or (
+        method == "DELETE" and endpoint is revoke_my_session
+    )
+    async with async_session_factory() as session:
+        await guard_managed_http_admission(session, facts, admit_self_service=self_service)
 
 
 # ── Tenant scope (multi-tenant isolation, Phase 1 scaffolding) ──────────────

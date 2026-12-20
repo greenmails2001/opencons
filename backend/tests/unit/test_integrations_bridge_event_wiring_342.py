@@ -110,6 +110,10 @@ async def test_created_event_reaches_telegram_end_to_end(
         last_triggered_at=None,
     )
     monkeypatch.setattr(bridge, "async_session_factory", lambda: _FakeSession([cfg]))
+    async def _allow(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(bridge, "guard_live_actor_admission", _allow)
 
     # Capture the telegram HTTP send (mock - no network).
     sends: list[dict] = []

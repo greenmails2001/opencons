@@ -36,10 +36,12 @@ from datetime import UTC
 from pathlib import Path
 from typing import IO, Any
 
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.core.job_run import JobRun
-from app.core.job_runner import register_handler, submit_job
+from app.core.job_runner import job_session_factory, register_handler, submit_job
+from app.core.managed_permission import guard_live_actor_admission
 from app.core.storage import get_storage_backend
 from app.modules.costs.pricelist_import import PriceListRefused, import_list, preview, with_free_suggestion
 from app.modules.costs.pricelists.containers import MAX_UPLOAD_BYTES, ContainerRefused
@@ -199,10 +201,9 @@ class _Progress:
 
     async def report(self) -> None:
         """Write the progress to the job row; a courtesy that never fails the job."""
-        from app.database import async_session_factory
-
         try:
-            async with async_session_factory() as session:
+            factory = job_session_factory()
+            async with factory() as session:
                 row = await session.get(JobRun, self.job_id)
                 if row is None:
                     return
@@ -224,8 +225,22 @@ def _refusal(exc: PriceListRefused) -> dict[str, Any]:
     return {"refused": exc.as_dict()}
 
 
+def _job_owner(payload: dict[str, Any]) -> uuid.UUID:
+    try:
+        owner = uuid.UUID(str(payload.get("owner_user_id")))
+    except ValueError:
+        raise HTTPException(403, "Price-list job actor unavailable") from None
+    if not str(payload.get("storage_key", "")).startswith(_owner_prefix(str(owner))):
+        raise HTTPException(403, "Price-list upload is outside the job actor's storage")
+    return owner
+
+
 async def run_preview_job(job_run: JobRun, payload: dict[str, Any]) -> dict[str, Any]:
     """Read the stored upload and report it, writing how many rows it has read as it goes."""
+    owner = _job_owner(payload)
+    factory = job_session_factory()
+    async with factory() as session:
+        await guard_live_actor_admission(session, owner, key="costs.create")
     progress = _Progress(job_run.id, "reading")
     try:
         async with _opened(str(payload["storage_key"])) as stream:
@@ -241,19 +256,19 @@ async def run_preview_job(job_run: JobRun, payload: dict[str, Any]) -> dict[str,
         return _refusal(PriceListRefused(exc.code, **exc.params))
     except PriceListRefused as exc:
         return _refusal(exc)
-    from app.database import async_session_factory
-
-    async with async_session_factory() as session:
+    async with factory() as session:
+        await guard_live_actor_admission(session, owner, key="costs.create")
         report = await with_free_suggestion(session, report)
     return {"preview": report, "rows_read": progress.rows_read}
 
 
 async def run_import_job(job_run: JobRun, payload: dict[str, Any]) -> dict[str, Any]:
     """Create the catalogue and write the voci, reporting rows read and voci written after each slice."""
-    from app.database import async_session_factory
-
     progress = _Progress(job_run.id, "writing", payload.get("expected_rows"))
-    owner = payload.get("owner_user_id")
+    owner = _job_owner(payload)
+    factory = job_session_factory()
+    async with factory() as session:
+        await guard_live_actor_admission(session, owner, key="costs.create")
 
     async def on_progress(rows_read: int, imported: int) -> None:
         progress.rows_read = rows_read
@@ -264,15 +279,20 @@ async def run_import_job(job_run: JobRun, payload: dict[str, Any]) -> dict[str, 
     try:
         async with _opened(storage_key) as stream:
             plan = await asyncio.to_thread(plan_upload, stream, str(payload.get("file_name") or "upload"))
-            async with async_session_factory() as session:
+            async with factory() as session:
+                async def check_authority() -> None:
+                    await guard_live_actor_admission(session, owner, key="costs.create")
+
+                await check_authority()
                 result = await import_list(
                     session,
                     plan,
                     catalog_name=str(payload.get("catalog_name") or ""),
                     region_code=payload.get("region_code"),
                     edition=payload.get("edition"),
-                    owner_id=uuid.UUID(owner) if owner else None,
+                    owner_id=owner,
                     on_progress=on_progress,
+                    before_commit=check_authority,
                 )
     except ContainerRefused as exc:
         return _refusal(PriceListRefused(exc.code, **exc.params))

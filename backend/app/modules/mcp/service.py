@@ -11,11 +11,18 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit_log import log_activity
-from app.modules.mcp.auth import SCOPE_ACCESS, SCOPE_PROPOSE, McpPrincipal, tool_call_limiter
+from app.modules.mcp.auth import (
+    SCOPE_ACCESS,
+    SCOPE_PROPOSE,
+    McpAuthError,
+    McpPrincipal,
+    resolve_principal,
+    tool_call_limiter,
+)
 from app.modules.mcp.models import DEFAULT_RATE_LIMIT_PER_MINUTE
 from app.modules.mcp.protocol import (
     INVALID_PARAMS,
@@ -96,14 +103,33 @@ class McpServer:
         self.session = session
         self.principal = principal
 
-    def dispatcher(self) -> Dispatcher:
+    def dispatcher(self, request: Request) -> Dispatcher:
         """A dispatcher bound to this caller."""
+
+        async def check_authority() -> None:
+            try:
+                current = await resolve_principal(request, self.session, record_usage=False)
+            except McpAuthError as exc:
+                raise JsonRpcError(-32000, exc.message, {"code": exc.code}) from exc
+            if current != self.principal:
+                raise JsonRpcError(
+                    -32000, "MCP authorization changed. Send a new request.", {"code": "authority_changed"}
+                )
+
+        async def list_tools(params: dict[str, Any]) -> dict[str, Any]:
+            await check_authority()
+            return await self.tools_list(params)
+
+        async def call_tool(params: dict[str, Any]) -> dict[str, Any]:
+            await check_authority()
+            return await self.tools_call(params)
+
         return Dispatcher(
             {
                 "initialize": self.initialize,
                 "ping": self.ping,
-                "tools/list": self.tools_list,
-                "tools/call": self.tools_call,
+                "tools/list": list_tools,
+                "tools/call": call_tool,
             }
         )
 

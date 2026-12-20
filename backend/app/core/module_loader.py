@@ -587,21 +587,24 @@ class ModuleLoader:
     async def load_all(self, app: FastAPI) -> None:
         """Discover, resolve, and load all modules.
 
-        Reads persisted module states to skip disabled non-core modules.
+        Applies persisted enablement before resolving module dependencies.
         """
         from app.core.module_state import load_module_states
 
         self.discover()
 
-        # Apply persisted states: mark non-core modules as disabled
         states = load_module_states()
         for name, state in states.items():
-            if name in self._manifests and not state.enabled:
-                manifest = self._manifests[name]
-                if manifest.category != "core" or not self._is_shipped(name):
-                    manifest.enabled = False
-                    self._disabled.add(name)
-                    logger.info("Module %s is disabled by persisted state", name)
+            manifest = self._manifests.get(name)
+            if manifest is None or name in self._incompatible:
+                continue
+            if state.enabled:
+                manifest.enabled = True
+                self._disabled.discard(name)
+            elif manifest.category != "core" or not self._is_shipped(name):
+                manifest.enabled = False
+                self._disabled.add(name)
+                logger.info("Module %s is disabled by persisted state", name)
 
         for name, reason in self._incompatible.items():
             self._record_failure(name, reason, persist=True)

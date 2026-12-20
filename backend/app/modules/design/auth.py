@@ -17,6 +17,7 @@ from typing import Annotated, Any
 from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy import select, update
 
+from app.core.managed_permission import VerifiedJwtPayload, guard_managed_http_admission
 from app.dependencies import SessionDep, get_optional_user_payload, verify_user_exists_and_active
 
 TOKEN_PREFIX = "ddcl_"
@@ -93,9 +94,10 @@ async def get_principal(
         )
         await session.execute(update(DesignLinkToken).where(DesignLinkToken.id == row.id).values(last_used_at=now))
         return Principal(user_id=row.user_id, via_link=True, project_id=row.project_id)
-    if payload is None:
+    if not isinstance(payload, VerifiedJwtPayload):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
-    return Principal(user_id=uuid.UUID(str(payload["sub"])), via_link=False, project_id=None)
+    await guard_managed_http_admission(session, payload.facts)
+    return Principal(user_id=payload.facts.user_id, via_link=False, project_id=None)
 
 
 PrincipalDep = Annotated[Principal, Depends(get_principal)]

@@ -45,6 +45,7 @@ from app.core.permissions import (
     Role,
     permission_registry,
 )
+from app.core.registry_guard import lock_registry, record_registry_mutation
 from app.dependencies import (
     CurrentUserPayload,
     RequirePermission,
@@ -229,6 +230,7 @@ async def update_permission_min_role(
             },
         )
 
+    await lock_registry(session)
     previous = permission_registry.set_min_role(permission_key, new_min_role)
 
     # Audit log - entity_type=permission, entity_id=key, details carry
@@ -246,6 +248,7 @@ async def update_permission_min_role(
             "actor_role": payload.get("role"),
         },
     )
+    await record_registry_mutation(session)
 
     logger.info(
         "Permissions matrix toggle: actor=%s key=%s %s → %s",
@@ -292,6 +295,7 @@ async def apply_permission_preset(
         )
 
     rule = PRESETS[preset_name]
+    await lock_registry(session)
     snapshot = permission_registry.snapshot()
     changes: list[dict[str, str]] = []
 
@@ -326,6 +330,7 @@ async def apply_permission_preset(
             "total_permissions": len(snapshot),
         },
     )
+    await record_registry_mutation(session)
 
     logger.info(
         "Permissions matrix preset applied: actor=%s preset=%s changed=%d/%d",

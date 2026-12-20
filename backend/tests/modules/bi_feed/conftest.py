@@ -150,8 +150,14 @@ def build_app(db_session: AsyncSession) -> FastAPI:
         yield db_session
 
     async def _payload(request: Request) -> dict[str, Any] | None:
+        from app.core.managed_permission import JwtFacts, VerifiedJwtPayload
+
         who = request.headers.get("x-test-user")
-        return {"sub": who, "role": "editor", "permissions": []} if who else None
+        if who is None:
+            return None
+        user = await db_session.get(User, uuid.UUID(who))
+        assert user is not None
+        return VerifiedJwtPayload({"sub": who}, JwtFacts(user.id, user.role, None, None, ()))
 
     app.dependency_overrides[get_session] = _session
     app.dependency_overrides[get_optional_user_payload] = _payload

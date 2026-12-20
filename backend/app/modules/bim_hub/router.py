@@ -3315,7 +3315,7 @@ async def get_model_geometry(
         # bucket (S3).  Local backend returns None → fall back to streaming.
         presigned = bim_file_storage.presigned_geometry_url(key)
         if presigned:
-            return RedirectResponse(url=presigned, status_code=307)
+            return RedirectResponse(url=presigned, status_code=307, headers=cache_headers)
 
         # Resolve a local filesystem path for the blob when the backend keeps
         # it on disk (the default local backend). Serving straight from disk
@@ -3800,21 +3800,18 @@ async def get_model_tile(
 ) -> Response | RedirectResponse:
     """Serve one content-addressed geometry tile (GLB).
 
-    A tile URL is its content hash, so a tile is immutable: it carries a
-    one-year ``immutable`` cache directive and the browser, any CDN, and the
-    viewer's IndexedDB cache may keep it forever. This is what makes a revisit
-    (or an offline site tablet) instant instead of a full re-download - the
-    opposite of the ``no-store`` monolith path.
+    The content hash identifies the tile. Each HTTP request still requires
+    current access to the model's project.
     """
     model = await _verify_model_access(service, model_id, user_id or "")
     project_id = str(model.project_id)
     key = bim_file_storage.tile_key(project_id, model_id, tile_hash)
-    immutable = "public, max-age=31536000, immutable"
+    cache_headers = {"Cache-Control": "private, no-store"}
 
     # S3-style backend: redirect the browser straight to a presigned URL.
     presigned = bim_file_storage.presigned_geometry_url(key)
     if presigned:
-        return RedirectResponse(url=presigned, status_code=307)
+        return RedirectResponse(url=presigned, status_code=307, headers=cache_headers)
 
     blob = await bim_file_storage.read_tile(project_id, model_id, tile_hash)
     if not blob:
@@ -3825,7 +3822,7 @@ async def get_model_tile(
     return Response(
         content=blob,
         media_type="model/gltf-binary",
-        headers={"Cache-Control": immutable},
+        headers=cache_headers,
     )
 
 
@@ -5381,6 +5378,7 @@ async def export_cobie_xlsx(
             # the ASGI server 500 while encoding this header.
             "Content-Disposition": attachment_disposition(filename),
             "Content-Length": str(len(xlsx_bytes)),
+            "Cache-Control": "private, no-store",
         },
     )
 
@@ -5411,7 +5409,11 @@ async def export_elements(
     return StreamingResponse(
         chunks(),
         media_type=media,
-        headers={"Content-Disposition": attachment_disposition(filename), "Content-Length": str(size)},
+        headers={
+            "Content-Disposition": attachment_disposition(filename),
+            "Content-Length": str(size),
+            "Cache-Control": "private, no-store",
+        },
     )
 
 
@@ -5446,6 +5448,7 @@ async def export_boq_xlsx(
         headers={
             "Content-Disposition": attachment_disposition(filename),
             "Content-Length": str(len(xlsx_bytes)),
+            "Cache-Control": "private, no-store",
         },
     )
 
@@ -5463,7 +5466,7 @@ async def _stored_blob_response(backend_store: Any, key: str, media_type: str, f
     chunks, with ``Content-Length`` taken from ``size()``. Either way peak RAM
     stays at one chunk instead of the whole (up to 500 MB) model.
     """
-    headers = {"Content-Disposition": attachment_disposition(filename)}
+    headers = {"Content-Disposition": attachment_disposition(filename), "Cache-Control": "private, no-store"}
     disk_path = None
     with contextlib.suppress(Exception):
         disk_path = backend_store.local_path(key)
@@ -5566,6 +5569,7 @@ async def download_model(
         headers={
             "Content-Disposition": attachment_disposition(filename),
             "Content-Length": str(len(blob)),
+            "Cache-Control": "private, no-store",
         },
     )
 

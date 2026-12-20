@@ -777,6 +777,7 @@ async def calendar_feed(
 
     from sqlalchemy import select
 
+    from app.core.managed_permission import ApiKeyFacts, guard_managed_http_admission
     from app.core.permissions import permission_registry
     from app.dependencies import key_scopes_allow, verify_project_access
     from app.modules.integrations.permissions import CALENDAR_FEED_PERMISSION
@@ -826,6 +827,10 @@ async def calendar_feed(
             status_code=403,
             detail=f"Missing permission: {CALENDAR_FEED_PERMISSION}",
         )
+
+    await guard_managed_http_admission(
+        session, ApiKeyFacts(owner.id, owner_role, tuple(api_key.permissions or ()))
+    )
 
     # Cross-project IDOR guard: the key owner must be able to read this project.
     # Project reach stays the owner's - the key carries no project column - so a

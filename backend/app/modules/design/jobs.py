@@ -29,8 +29,12 @@ from typing import Any
 from fastapi import BackgroundTasks, HTTPException, status
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from .auth import Principal, as_aware, now_utc
+from app.core.job_runner import job_session_factory
+from app.core.managed_permission import guard_live_actor_admission
+
+from .auth import Principal, as_aware, now_utc, require_project
 from .models import DesignJob, DesignRevision
 from .settings import get_design_settings
 from .worker_guard import require_runner
@@ -203,6 +207,7 @@ async def start_generation(project_id: uuid.UUID, user_id: uuid.UUID, brief_vers
     require_cli()
     await require_runner()
     async with async_session_factory() as s:
+        await _check_generation_authority(s, project_id, user_id)
         await sweep_stale(s, project_id)
         if await active_job(s, project_id) is not None:
             raise HTTPException(status.HTTP_409_CONFLICT, "A generation is already running for this project")
@@ -391,6 +396,8 @@ async def _housekeeping(run: _Run, factory) -> None:
         await s.commit()
     if cancel:
         raise Cancelled
+    async with factory() as s:
+        await _check_generation_authority(s, run.project_id, run.user_id)
     if run.lock_id is not None:
         try:
             async with factory() as s:
@@ -403,6 +410,8 @@ async def _housekeeping(run: _Run, factory) -> None:
 
 
 async def _run_cmd(run: _Run, factory, argv: list[str], label: str, lo: float, hi: float) -> None:
+    async with factory() as s:
+        await _check_generation_authority(s, run.project_id, run.user_id)
     run.say(f"> {label}")
     t0 = time.monotonic()
     run.progress = lo
@@ -461,9 +470,8 @@ async def _finish(
     revision_id: uuid.UUID | None = None,
     lines: list[str] | None = None,
 ) -> None:
-    from app.database import async_session_factory
-
-    async with async_session_factory() as s:
+    factory = job_session_factory()
+    async with factory() as s:
         job = await s.get(DesignJob, job_id, populate_existing=True)
         if job is None or job.slot != "1":
             return
@@ -475,18 +483,29 @@ async def _finish(
             job.log = list(lines)
         project_id, user_id = job.project_id, job.user_id
         await s.commit()
-    await _release_lock(async_session_factory, project_id, user_id)
+    await _release_lock(factory, project_id, user_id)
+
+
+async def _check_generation_authority(session: AsyncSession, project_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    from app.modules.projects.models import Project
+
+    from .router import _can_edit_design
+
+    await guard_live_actor_admission(session, user_id)
+    await require_project(Principal(user_id, False, None), project_id, session)
+    project = await session.get(Project, project_id)
+    if project is None or not await _can_edit_design(session, user_id, project):
+        raise HTTPException(403, "Your role may not create revisions on this project")
 
 
 async def run_job(job_id: uuid.UUID, *, tick: float | None = None) -> None:
     """The whole run; never raises. The result is in the job row."""
-    from app.database import async_session_factory as factory
-
     from .brief import current_brief
     from .intake import PackageRejected, verify_package
     from .revisions import design_tip
     from .router import _ingest
 
+    factory = job_session_factory()
     cfg = get_design_settings()
     now = now_utc()
     async with factory() as s:
@@ -502,6 +521,8 @@ async def run_job(job_id: uuid.UUID, *, tick: float | None = None) -> None:
         project_id, user_id, version, lock_id = job.project_id, job.user_id, job.brief_version, job.lock_id
     lines: list[str] = []
     try:
+        async with factory() as s:
+            await _check_generation_authority(s, project_id, user_id)
         cli, reason = cli_state()
         if cli is None:
             raise JobFailed(reason)
@@ -519,6 +540,7 @@ async def run_job(job_id: uuid.UUID, *, tick: float | None = None) -> None:
                 lines=lines,
             )
             async with factory() as s:
+                await _check_generation_authority(s, project_id, user_id)
                 doc = await current_brief(s, project_id)
                 if doc is None or doc.get("version") != version:
                     raise JobFailed("The brief was changed after the job was started; start it again")
@@ -567,6 +589,7 @@ async def run_job(job_id: uuid.UUID, *, tick: float | None = None) -> None:
                 raise JobFailed(f"The package was rejected: {str(exc.detail)[:300]}") from exc
             background = BackgroundTasks()
             async with factory() as s:
+                await _check_generation_authority(s, project_id, user_id)
                 try:
                     rev, _ = await _ingest(
                         s, background, project_id, Principal(user_id, False, None), pkg, upload, work
@@ -584,6 +607,10 @@ async def run_job(job_id: uuid.UUID, *, tick: float | None = None) -> None:
     except JobFailed as exc:
         lines.append(redact(str(exc)))
         await _finish(job_id, "failed", redact(str(exc)), None, lines)
+    except HTTPException as exc:
+        detail = redact(str(exc.detail))
+        lines.append(detail)
+        await _finish(job_id, "failed", detail, None, lines)
     except asyncio.CancelledError:
         await _finish(job_id, "failed", "The ERP stopped while the job was running.", None, lines)
         raise

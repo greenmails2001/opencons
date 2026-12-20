@@ -53,6 +53,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 
 from app.core.events import Event, event_bus
+from app.core.managed_permission import guard_live_actor_admission
 from app.core.url_safety import UnsafeUrlError, resolve_and_validate_external_url
 from app.database import async_session_factory
 from app.modules.integrations.models import IntegrationConfig
@@ -266,6 +267,7 @@ async def _on_notification_created(event: Event) -> None:
 
             delivered_any = False
             for config in configs:
+                await guard_live_actor_admission(session, user_id, key="integrations.update")
                 pattern = _events_filter_to_pattern(config.events)
                 if not _event_filter_matches(pattern, notification_type):
                     continue

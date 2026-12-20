@@ -21,6 +21,7 @@ from app.modules.integrations import event_catalogue
 from app.modules.integrations import service as svc_mod
 from app.modules.integrations import webhook_signing as ws
 from app.modules.integrations.models import WebhookDelivery, WebhookEndpoint
+from app.modules.integrations.permissions import register_integrations_permissions
 from app.modules.integrations.router import redeliver_webhook_delivery
 from app.modules.integrations.schemas import WebhookCreate, WebhookUpdate
 from app.modules.integrations.service import MAX_ENDPOINTS_PER_USER, RETRY_BATCH, WebhookService
@@ -33,6 +34,7 @@ T0 = datetime(2026, 11, 3, 12, 0, 0, tzinfo=UTC)
 
 @pytest_asyncio.fixture
 async def maker():
+    register_integrations_permissions()
     async with partner_engine([User.__table__, WebhookEndpoint.__table__, WebhookDelivery.__table__]) as engine:
         yield async_sessionmaker(engine, expire_on_commit=False)
 

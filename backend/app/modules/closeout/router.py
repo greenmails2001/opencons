@@ -369,7 +369,7 @@ async def build_package(
 ) -> BuildPackageResponse:
     """Submit an idempotent build job and return the JobRun id to poll."""
     package = await _load_package_and_verify(service, package_id, user_id)
-    job = await service.build_package(package)
+    job = await service.build_package(package, requested_by=str(user_id))
     return BuildPackageResponse(
         job_id=job.id,
         status=job.status,

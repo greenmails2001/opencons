@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -47,6 +48,7 @@ class _KeyState:
     """Per-entity state kept by the hub."""
 
     sockets: set[WebSocket] = field(default_factory=set)
+    checks: dict[WebSocket, Callable[[], Awaitable[bool]]] = field(default_factory=dict)
     # user_id -> display name, deduped across open tabs
     users: dict[uuid.UUID, str] = field(default_factory=dict)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -74,6 +76,7 @@ class PresenceHub:
         *,
         user_id: uuid.UUID,
         user_name: str,
+        can_receive: Callable[[], Awaitable[bool]] | None = None,
     ) -> list[dict[str, str]]:
         """Register ``ws`` under ``key``.
 
@@ -84,6 +87,8 @@ class PresenceHub:
         state = await self._get_state(key)
         async with state.lock:
             state.sockets.add(ws)
+            if can_receive is not None:
+                state.checks[ws] = can_receive
             state.users[user_id] = user_name
             roster = [{"user_id": str(uid), "user_name": name} for uid, name in state.users.items()]
         return roster
@@ -105,6 +110,7 @@ class PresenceHub:
             return []
         async with state.lock:
             state.sockets.discard(ws)
+            state.checks.pop(ws, None)
             if not state.sockets:
                 # The room is empty: everyone still on the roster has left,
                 # not merely the first of them.
@@ -148,14 +154,19 @@ class PresenceHub:
             return 0
 
         async with state.lock:
-            targets = list(state.sockets)
+            targets = [(ws, state.checks.get(ws)) for ws in state.sockets]
 
         sent = 0
         dead: list[WebSocket] = []
-        for ws in targets:
+        for ws, can_receive in targets:
             if ws is exclude:
                 continue
             try:
+                if can_receive is not None and not await can_receive():
+                    dead.append(ws)
+                    continue
+                if ws not in state.sockets:
+                    continue
                 await ws.send_json(event)
                 sent += 1
             except Exception:
@@ -165,6 +176,7 @@ class PresenceHub:
             async with state.lock:
                 for ws in dead:
                     state.sockets.discard(ws)
+                    state.checks.pop(ws, None)
                 if not state.sockets:
                     async with self._map_lock:
                         self._keys.pop(key, None)

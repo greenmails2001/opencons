@@ -1698,13 +1698,11 @@ async def get_raster_overlay_image(
     _perm: None = Depends(RequirePermission("geo_hub.read")),
 ) -> Response:
     blob = await service.get_raster_overlay_bytes(overlay_id, payload=payload)
-    # ``Cache-Control: private`` because the bytes are tenant-scoped -
-    # public caches must not store them. ``max-age`` short so Cesium's
-    # SingleTileImageryProvider doesn't pin a stale crop.
+    # Tenant-scoped artifacts require a fresh admission check on the next fetch.
     return Response(
         content=blob,
         media_type="image/png",
-        headers={"Cache-Control": "private, max-age=300"},
+        headers={"Cache-Control": "private, no-store"},
     )
 
 
@@ -1736,7 +1734,7 @@ async def get_tileset_artifact(
     return Response(
         content=blob,
         media_type=media_type,
-        headers={"Cache-Control": "private, max-age=300"},
+        headers={"Cache-Control": "private, no-store"},
     )
 
 

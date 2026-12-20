@@ -16,11 +16,13 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.core.audit import audit_log
 from app.core.i18n import SUPPORTED_LOCALES
+from app.core.managed_permission import guard_native_admin_promotion
 from app.core.validation.engine import Severity, validation_engine
 from app.modules.scim import schemas as sch
 from app.modules.scim.models import ScimGroup
@@ -310,6 +312,10 @@ class ScimService:
         target = most_privileged(roles) or self._default_role()
         if target == user.role:
             return
+        try:
+            await guard_native_admin_promotion(self.session, user.id, target)
+        except HTTPException as exc:
+            raise ScimError(exc.status_code, str(exc.detail)) from exc
         if user.role == "admin":
             await self._validate(loses_admin=True, **await self._admin_facts(user))
         await self._audit("scim.user.role", "user", user.id, old=user.role, new=target)

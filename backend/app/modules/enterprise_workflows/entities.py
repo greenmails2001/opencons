@@ -51,7 +51,9 @@ APPROVABLE_ENTITIES: dict[str, EntityRef] = {
 }
 
 
-async def resolve_entity_project_id(session: AsyncSession, entity_type: str, entity_id: str) -> uuid.UUID | None:
+async def resolve_entity_project_id(
+    session: AsyncSession, entity_type: str, entity_id: str, *, lock: bool = False
+) -> uuid.UUID | None:
     """Return the project that owns the record, or None when it cannot be found.
 
     None covers an unregistered type, a malformed id, a missing row and a
@@ -76,4 +78,6 @@ async def resolve_entity_project_id(session: AsyncSession, entity_type: str, ent
         parent_name, fk = ref.parent
         parent = getattr(mod, parent_name)
         stmt = select(parent.project_id).join(model, getattr(model, fk) == parent.id).where(model.id == eid)
+    if lock:
+        stmt = stmt.with_for_update(read=True)
     return (await session.execute(stmt)).scalar_one_or_none()

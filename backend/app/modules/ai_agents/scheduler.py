@@ -119,6 +119,7 @@ async def _fire_due_agent(
                 agent_name=agent_agent_name,
                 user_input=user_input,
                 trigger_source="schedule",
+                check_admission=True,
             )
     except Exception:
         # A run failure is recorded on its own AgentRun row by start_run; an

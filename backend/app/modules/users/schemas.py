@@ -357,6 +357,8 @@ class UserMeResponse(UserResponse):
     """Current user response with extra details."""
 
     permissions: list[str] = Field(default_factory=list)
+    authz_mode: Literal["MANAGED"] | None = None
+    policy_revision: int | None = None
 
 
 #: Digit shapes a reader can ask for, as CLDR numbering systems, plus ``auto``

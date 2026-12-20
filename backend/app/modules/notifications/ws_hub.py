@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import WebSocket
@@ -34,13 +35,15 @@ class NotificationsWsHub:
     """Subscribe / broadcast / disconnect for the notifications channel."""
 
     def __init__(self) -> None:
-        self._by_user: dict[uuid.UUID, set[WebSocket]] = {}
+        self._by_user: dict[uuid.UUID, dict[WebSocket, Callable[[], Awaitable[bool]]]] = {}
         self._lock = asyncio.Lock()
 
-    async def join(self, user_id: uuid.UUID, ws: WebSocket) -> int:
+    async def join(
+        self, user_id: uuid.UUID, ws: WebSocket, *, can_push: Callable[[], Awaitable[bool]]
+    ) -> int:
         async with self._lock:
-            sockets = self._by_user.setdefault(user_id, set())
-            sockets.add(ws)
+            sockets = self._by_user.setdefault(user_id, {})
+            sockets[ws] = can_push
             return len(sockets)
 
     async def leave(self, user_id: uuid.UUID, ws: WebSocket) -> int:
@@ -48,7 +51,7 @@ class NotificationsWsHub:
             sockets = self._by_user.get(user_id)
             if not sockets:
                 return 0
-            sockets.discard(ws)
+            sockets.pop(ws, None)
             if not sockets:
                 self._by_user.pop(user_id, None)
                 return 0
@@ -67,15 +70,18 @@ class NotificationsWsHub:
             return 0
 
         async with self._lock:
-            sockets = list(self._by_user.get(uid, ()))
+            sockets = list(self._by_user.get(uid, {}).items())
 
         if not sockets:
             return 0
 
         sent = 0
         dead: list[WebSocket] = []
-        for ws in sockets:
+        for ws, can_push in sockets:
             try:
+                if not await can_push():
+                    dead.append(ws)
+                    continue
                 await ws.send_json(message)
                 sent += 1
             except Exception:  # noqa: BLE001
@@ -86,7 +92,7 @@ class NotificationsWsHub:
                 live = self._by_user.get(uid)
                 if live:
                     for ws in dead:
-                        live.discard(ws)
+                        live.pop(ws, None)
                     if not live:
                         self._by_user.pop(uid, None)
         return sent

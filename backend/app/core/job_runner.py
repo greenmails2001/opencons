@@ -37,6 +37,7 @@ import logging
 import traceback
 import uuid
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
@@ -83,13 +84,17 @@ def get_handler(kind: str) -> JobHandler | None:
 # ── Session factory plumbing ─────────────────────────────────────────────
 
 
-def _default_session_factory() -> async_sessionmaker[AsyncSession]:
-    """Return the platform's default async session factory.
+_dispatch_factory: ContextVar[async_sessionmaker[AsyncSession] | None] = ContextVar(
+    "job_dispatch_factory", default=None
+)
 
-    Imported lazily to avoid pulling in the global engine during
-    test collection (the in-memory SQLite tests inject their own
-    factory directly).
-    """
+
+def job_session_factory() -> async_sessionmaker[AsyncSession]:
+    """Use the dispatch engine inside a handler, or the application engine outside one."""
+    return _dispatch_factory.get() or _default_session_factory()
+
+
+def _default_session_factory() -> async_sessionmaker[AsyncSession]:
     from app.database import async_session_factory
 
     return async_session_factory
@@ -213,7 +218,7 @@ async def submit_job(
         The created (or existing) JobRun, expunged from the session so
         callers can read attributes without a refresh.
     """
-    factory = session_factory or _default_session_factory()
+    factory = session_factory or job_session_factory()
 
     # ── 1. Fast path: return the existing row when the key matches.
     if idempotency_key is not None:
@@ -356,7 +361,7 @@ async def update_progress(
         * Unknown ``job_run_id`` is a no-op (best-effort semantics -
           the handler must not crash if its row was deleted by tests).
     """
-    factory = session_factory or _default_session_factory()
+    factory = session_factory or job_session_factory()
     clamped = max(0, min(100, int(percent)))
 
     async with factory() as session:
@@ -393,7 +398,7 @@ async def _dispatch_job_sync(
     Exposed at module scope (rather than nested in the Celery task) so
     unit tests can verify the lifecycle without spinning up a worker.
     """
-    factory = session_factory or _default_session_factory()
+    factory = session_factory or job_session_factory()
 
     async with factory() as session:
         row = await session.get(JobRun, job_run_id)
@@ -425,6 +430,7 @@ async def _dispatch_job_sync(
         )
         return
 
+    token = _dispatch_factory.set(factory)
     try:
         result = handler(snapshot, payload)
         if isinstance(result, Awaitable):
@@ -434,6 +440,8 @@ async def _dispatch_job_sync(
         logger.exception("Job handler raised: kind=%s job_run_id=%s", kind, job_run_id)
         await _record_failure(job_run_id, exc, factory)
         return
+    finally:
+        _dispatch_factory.reset(token)
 
     await _record_success(job_run_id, result_dict, factory)
 

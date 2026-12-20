@@ -137,6 +137,35 @@ async def _verify_package_owner(
     return package
 
 
+async def _verify_managed_tender_links(
+    request: Request | None, session: SessionDep, package: object, key: str, user_id: str,
+    *, bid_id: uuid.UUID | None = None,
+) -> None:
+    from app.core.managed_permission import managed_permission_checked
+
+    if request is None or not managed_permission_checked(request, key):
+        return
+
+    from sqlalchemy import select
+
+    from app.modules.boq.models import BOQ
+    from app.modules.boq.repository import managed_boq_visibility
+    from app.modules.tendering.models import TenderBid
+
+    if package.boq_id is not None:
+        project_id = await session.scalar(
+            select(BOQ.project_id)
+            .where(BOQ.id == package.boq_id, managed_boq_visibility(BOQ.project_id, uuid.UUID(user_id)))
+            .with_for_update(key_share=True)
+        )
+        if project_id != package.project_id:
+            raise HTTPException(404, "Tender BOQ not found")
+    if bid_id is not None:
+        owner = await session.scalar(select(TenderBid.package_id).where(TenderBid.id == bid_id).with_for_update())
+        if owner != package.id:
+            raise HTTPException(404, "Tender bid not found")
+
+
 async def _caller_scope_project_ids(
     session: SessionDep,
     user_id: str,
@@ -750,6 +779,7 @@ async def export_bid_comparison_xlsx(
     _perm: None = Depends(RequirePermission("tendering.comparison.read")),
     locale: str | None = Query(default=None, max_length=10, description="Sheet language, overrides Accept-Language"),
     accept_language: str | None = Header(default=None, alias="accept-language"),
+    request: Request = None,  # type: ignore[assignment]
 ) -> StreamingResponse:
     """Download the price comparison as an Excel workbook.
 
@@ -766,6 +796,7 @@ async def export_bid_comparison_xlsx(
     package = await _verify_package_owner(service, session, package_id, user_id, payload)
 
     await SealedTenderService(session).ensure_open(package_id, user_id=user_id, what="comparison_export")
+    await _verify_managed_tender_links(request, session, package, "tendering.comparison.read", user_id)
     comparison = await service.compare_bids(package_id)
     project_name, project_currency = await _project_name_and_currency(session, package.project_id)  # type: ignore[attr-defined]
     if not project_currency:
@@ -894,6 +925,7 @@ async def export_package_gaeb_x83(
 @router.post("/packages/{package_id}/apply-winner/")
 async def apply_tender_winner(
     package_id: uuid.UUID,
+    request: Request,
     bid_id: uuid.UUID,
     user_id: CurrentUserId,
     payload: CurrentUserPayload,
@@ -907,8 +939,9 @@ async def apply_tender_winner(
     chosen, the BOQ positions are updated with the winning unit_rates so
     the project budget reflects the actual contracted price.
     """
-    await _verify_package_owner(service, session, package_id, user_id, payload)
+    package = await _verify_package_owner(service, session, package_id, user_id, payload)
     await SealedTenderService(session).ensure_open(package_id, user_id=user_id, what="apply_winner")
+    await _verify_managed_tender_links(request, session, package, "tendering.award", user_id, bid_id=bid_id)
     return await service.apply_winner(package_id, bid_id, awarded_by=user_id)
 
 

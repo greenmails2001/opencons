@@ -489,7 +489,9 @@ async def _authenticate_ws(token: str | None) -> dict[str, Any] | None:
         payload["role"] = user.role
         payload["permissions"] = permission_registry.get_role_permissions(user.role)
         return payload
-    except HTTPException:
+    except HTTPException as exc:
+        if exc.status_code == 503:
+            raise _AuthenticationUnavailableError from exc
         return None
     except Exception as exc:  # noqa: BLE001 - stays broad deliberately, see the class above
         logger.exception("WebSocket user re-hydration failed")
@@ -574,7 +576,25 @@ async def presence_ws(
     websocket._collab_lock_user_id = user_id  # type: ignore[attr-defined]
 
     key: PresenceKey = (entity_type, parsed_id)
-    roster = await presence_hub.join(key, websocket, user_id=user_id, user_name=user_name)
+
+    async def can_receive() -> bool:
+        try:
+            current = await _authenticate_ws(token)
+            if current is None or current.get("sub") != user_id_str:
+                await refuse_socket(websocket, code=1008, reason="unauthenticated")
+                return False
+            async with async_session_factory() as session:
+                await _verify_lock_entity_access(entity_type, parsed_id, user_id, session)
+        except HTTPException:
+            await refuse_socket(websocket, code=1008, reason="forbidden")
+            return False
+        except Exception:
+            logger.exception("Presence socket reauthorization failed")
+            await refuse_socket(websocket, code=1011, reason="authorization unavailable")
+            return False
+        return True
+
+    roster = await presence_hub.join(key, websocket, user_id=user_id, user_name=user_name, can_receive=can_receive)
 
     # First frame: full roster + current lock holder (if any) so the
     # client can paint without a follow-up REST round-trip.
@@ -605,6 +625,8 @@ async def presence_ws(
         )
 
     try:
+        if not await can_receive():
+            return
         await websocket.send_json(
             {
                 "event": "presence_snapshot",
@@ -639,6 +661,8 @@ async def presence_ws(
             if message["type"] == "websocket.disconnect":
                 break
             if message.get("text") == "ping":
+                if not await can_receive():
+                    break
                 await websocket.send_json({"event": "pong", "ts": _now_iso()})
     except WebSocketDisconnect:
         pass

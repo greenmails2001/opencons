@@ -150,9 +150,14 @@ class DocAssistantService:
         kinds: set[str] | None = None,
         threshold: float = DEFAULT_CONFIDENCE_THRESHOLD,
         use_ai: bool = True,
+        check_admission: bool = False,
     ) -> dict[str, Any]:
         """Answer *question* from the passages the caller may read; see the module docstring."""
+        from app.core.managed_permission import guard_live_actor_admission
+
         question = (question or "").strip()
+        if check_admission:
+            await guard_live_actor_admission(self.session, user_id, key="doc_assistant.ask")
         passages = await collect_passages(self.session, project_id, role=role, user_id=str(user_id), kinds=kinds)
         base = {
             "question": question,
@@ -175,6 +180,8 @@ class DocAssistantService:
         confidence = confidence_of(hits)
         tokens = 0
         if confidence < threshold and llm is not None:
+            if check_admission:
+                await guard_live_actor_admission(self.session, user_id, key="doc_assistant.ask")
             try:
                 text, used = await llm(_EXPAND_SYSTEM, question)
                 tokens += used
@@ -197,6 +204,8 @@ class DocAssistantService:
         claims: list[dict[str, Any]] = []
         mode = "extractive"
         if llm is not None:
+            if check_admission:
+                await guard_live_actor_admission(self.session, user_id, key="doc_assistant.ask")
             try:
                 text, used = await llm(_ANSWER_SYSTEM, _passages_prompt(question, hits, locale))
                 tokens += used

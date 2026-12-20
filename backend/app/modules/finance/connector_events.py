@@ -17,10 +17,12 @@ import logging
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.core.events import Event, event_bus
-from app.core.job_runner import register_handler, submit_job
+from app.core.job_runner import job_session_factory, register_handler, submit_job
+from app.core.managed_permission import guard_live_actor_admission
 from app.database import async_session_factory
 from app.modules.finance.connector_models import AccountingConnectorConfig
 
@@ -85,6 +87,7 @@ async def _dispatch_auto_push(event: Event) -> None:
                     "dry_run": False,
                     "trigger": "event",
                     "triggered_by_event": event.name,
+                    "event_project_id": str(project_id),
                 },
                 idempotency_key=f"connsync:{config.id}:{event.id}",
             )
@@ -112,8 +115,37 @@ async def _run_connector_sync_job(job_run: JobRun, payload: dict[str, Any]) -> d
     from app.modules.finance.connector_service import ConnectorService
 
     await update_progress(job_run.id, percent=10, message="Starting connector sync")
-    async with async_session_factory() as session:
+    factory = job_session_factory()
+    async with factory() as session:
         service = ConnectorService(session)
+        config = await service.get_config_or_404(config_id)
+        event_project = _coerce_uuid(payload.get("event_project_id"))
+        # An event job uses the authority of the configured connector's creator.
+        # Historical jobs without a bound event project or creator require requeue.
+        actor_id = config.created_by
+        project_id = config.project_id
+        fingerprint = (config.connector_type, config.credentials, dict(config.settings_ or {}))
+
+        async def check_authority() -> None:
+            from app.dependencies import verify_project_access
+
+            await session.refresh(config)
+            if (
+                trigger != "event" or direction != "push" or dry_run
+                or event_project is None or triggered_by_event not in _AUTO_PUSH_EVENTS
+                or not config.is_active or not config.auto_push
+                or triggered_by_event not in (config.auto_push_events or [])
+                or config.direction.lower() not in ("push", "both")
+                or config.project_id != project_id or (project_id is not None and project_id != event_project)
+                or config.created_by != actor_id or actor_id is None
+                or fingerprint != (config.connector_type, config.credentials, config.settings_ or {})
+            ):
+                raise HTTPException(403, "Connector automation authority unavailable")
+            await guard_live_actor_admission(session, actor_id, key="finance.connector.sync")
+            if project_id is not None:
+                await verify_project_access(project_id, str(actor_id), session)
+
+        await check_authority()
         log = await service.run_sync(
             config_id,
             direction=direction,
@@ -121,6 +153,8 @@ async def _run_connector_sync_job(job_run: JobRun, payload: dict[str, Any]) -> d
             trigger=trigger,
             triggered_by_event=triggered_by_event,
             job_run_id=job_run.id,
+            actor_id=str(actor_id),
+            check_authority=check_authority,
         )
         result = {
             "sync_log_id": str(log.id),

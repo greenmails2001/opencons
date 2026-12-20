@@ -703,7 +703,7 @@ class CloseoutService:
         digest = hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
         return digest[:16]
 
-    async def build_package(self, package: CloseoutPackage) -> Any:
+    async def build_package(self, package: CloseoutPackage, *, requested_by: str) -> Any:
         """Submit the idempotent ZIP build job and return the JobRun.
 
         Re-clicking Build with no slot / binding changes returns the same
@@ -717,8 +717,8 @@ class CloseoutService:
         rev = self._slot_revision_hash(slots, bindings)
         job = await submit_job(
             JOB_KIND,
-            {"package_id": str(package.id), "project_id": str(package.project_id)},
-            idempotency_key=f"closeout-build:{package.id}:{rev}",
+            {"package_id": str(package.id), "project_id": str(package.project_id), "requested_by": requested_by},
+            idempotency_key=f"closeout-build:{package.id}:{rev}:{requested_by}",
         )
         # Stamp the in-flight job id so the UI can poll without re-deriving it.
         package.last_built_job_id = job.id

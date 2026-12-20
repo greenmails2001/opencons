@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from contextlib import nullcontext
 
 import pytest
 from fastapi import HTTPException
@@ -205,6 +206,9 @@ class _FakeResult:
     def scalars(self) -> _FakeScalars:
         return _FakeScalars(self._rows)
 
+    def one_or_none(self) -> object | None:
+        return self._rows[0] if self._rows else None
+
 
 class _FakeKey:
     """Stand-in for the APIKey row the feed looks up by token hash."""
@@ -216,13 +220,20 @@ class _FakeKey:
 
 
 class _FakeSession:
-    """Answers the feed's two reads: the key by hash, then its owner."""
+    """Models a native owner's key with no Managed policy row."""
 
     def __init__(self, key: _FakeKey | None, owner: _FakeUser | None) -> None:
         self._key = key
         self._owner = owner
 
-    async def execute(self, _stmt: object) -> _FakeResult:
+    @property
+    def no_autoflush(self):
+        return nullcontext()
+
+    async def execute(self, _stmt: object, params: dict | None = None) -> _FakeResult:
+        if params is not None:
+            assert "user_id" in params
+            return _FakeResult([])
         return _FakeResult([self._key] if self._key is not None else [])
 
     async def get(self, _model: object, _pk: object) -> _FakeUser | None:

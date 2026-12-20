@@ -115,7 +115,7 @@ async def mcp_endpoint(request: Request, session: SessionDep) -> Response:
     owned_by_middleware = cost_scope.in_request()
     cost_token = cost_scope.bind_caller(principal.user_id)
     try:
-        dispatcher = McpServer(session, principal).dispatcher()
+        dispatcher = McpServer(session, principal).dispatcher(request)
         answer = await dispatcher.handle_body(body)
     finally:
         if not owned_by_middleware:

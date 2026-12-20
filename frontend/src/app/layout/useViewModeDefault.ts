@@ -38,7 +38,7 @@ export function defaultViewModeFor(presetKey: string | null): ViewMode {
 
 /** Load the user's stored choice and, while there is none, show the default. */
 export function useViewModeDefault(): void {
-  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated && s.authzStatus === 'ready' && s.authzMode !== 'MANAGED');
   const userId = useAuthStore((s) => s.userId) ?? null;
   const presetKey = useCompanyPresetKey();
   const chosen = useViewModeStore((s) => s.chosen);

@@ -28,6 +28,7 @@ from app.core.demo_accounts import DEMO_ACCOUNT_EMAILS
 from app.core.email import get_email_service
 from app.core.events import event_bus
 from app.core.jwt_keys import decode_jwt, encode_jwt
+from app.core.managed_permission import guard_native_admin_promotion
 
 _logger_ev = __import__("logging").getLogger(__name__ + ".events")
 
@@ -1106,6 +1107,8 @@ class UserService:
             # Try matching by email
             user = await self.user_repo.get_by_email(email)
             if user is not None:
+                if role_from_groups:
+                    await guard_native_admin_promotion(self.session, user.id, role_from_groups)
                 # Link existing account to OIDC
                 user.oidc_sub = oidc_sub
                 user.oidc_issuer = oidc_issuer
@@ -1139,6 +1142,7 @@ class UserService:
                 )
         elif role_from_groups and user.role != role_from_groups:
             # Existing OIDC user: sync role from groups on every login
+            await guard_native_admin_promotion(self.session, user.id, role_from_groups)
             user.role = role_from_groups
             await self.session.flush()
 
@@ -1478,6 +1482,7 @@ class UserService:
             if "role" in fields:
                 old_role = prior.role
                 new_role = str(fields["role"])
+                await guard_native_admin_promotion(self.session, user_id, new_role)
 
         await self.user_repo.update_fields(user_id, **fields)
         user = await self.user_repo.get_by_id(user_id)

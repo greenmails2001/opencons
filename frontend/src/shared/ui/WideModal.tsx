@@ -132,6 +132,9 @@ export function WideModal({
     };
   }, [open]);
 
+  // Capture the opener before moving focus into the dialog.
+  useFocusTrap(panelRef, open);
+
   // Move initial focus into the first focusable element inside the
   // panel — typically the first <input>. This matches modal a11y
   // expectations and saves callers one useRef + autoFocus dance.
@@ -152,12 +155,6 @@ export function WideModal({
     focusable?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
-
-  // Trap Tab inside the panel and restore focus to the triggering
-  // element when the modal closes (covers Escape, backdrop click and
-  // explicit close-button). The earlier source comment claimed a trap
-  // existed but the implementation was missing — Round 2 Wave D audit.
-  useFocusTrap(panelRef, open);
 
   if (!open) return null;
 

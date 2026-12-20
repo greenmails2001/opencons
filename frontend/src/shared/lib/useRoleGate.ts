@@ -20,6 +20,13 @@ export interface RoleGate {
 export function useRoleGate(minRole: ActionRole): RoleGate {
   const { t } = useTranslation();
   const role = useAuthStore((s) => s.userRole);
-  const allowed = roleAtLeast(role, minRole);
-  return { allowed, reason: allowed ? undefined : roleReasonText(t, minRole) };
+  const managed = useAuthStore((s) => s.authzMode === 'MANAGED');
+  const unavailable = useAuthStore((s) => s.isAuthenticated && s.authzStatus !== 'ready');
+  const allowed = !managed && !unavailable && roleAtLeast(role, minRole);
+  const reason = managed
+    ? t('n9_access.operation_not_admitted', { defaultValue: 'This operation is not admitted in Managed mode.' })
+    : unavailable
+      ? t('n9_access.verification_failed', { defaultValue: 'The server could not verify your current access. Try again.' })
+      : roleReasonText(t, minRole);
+  return { allowed, reason: allowed ? undefined : reason };
 }

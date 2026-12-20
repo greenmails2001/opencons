@@ -38,6 +38,7 @@ class ProjectRepository:
         status: str | None = None,
         exclude_archived: bool = True,
         is_admin: bool = False,
+        allowed_project_ids: set[uuid.UUID] | None = None,
     ) -> tuple[list[Project], int]:
         """List projects for a user with pagination. Returns (projects, total_count).
 
@@ -65,6 +66,8 @@ class ProjectRepository:
         # whether or not a pack is active.
         if not is_admin:
             base = base.where((Project.owner_id == owner_id) | (Project.id.in_(member_project_ids_subquery(owner_id))))
+        if allowed_project_ids is not None:
+            base = base.where(Project.id.in_(allowed_project_ids))
         if status is not None:
             base = base.where(Project.status == status)
         elif exclude_archived:

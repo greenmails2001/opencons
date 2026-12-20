@@ -52,6 +52,10 @@ export function useRoleReason(allowed: boolean, minRole: ActionRole): string | u
 export function usePermissionReason(permission: GatedPermission): string | undefined {
   const { t } = useTranslation();
   const role = useAuthStore((s) => s.userRole);
+  const managed = useAuthStore((s) => s.authzMode === 'MANAGED');
+  const unavailable = useAuthStore((s) => s.isAuthenticated && s.authzStatus !== 'ready');
+  if (managed) return t('n9_access.operation_not_admitted', { defaultValue: 'This operation is not admitted in Managed mode.' });
+  if (unavailable) return t('n9_access.verification_failed', { defaultValue: 'The server could not verify your current access. Try again.' });
   if (roleHasPermission(role, permission)) return undefined;
   return roleReasonText(t, PERMISSION_MIN_ROLE[permission]);
 }

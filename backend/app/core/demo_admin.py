@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -73,6 +73,7 @@ async def reconcile_demo_admin_role(session: AsyncSession) -> bool:
     next start. Changes nothing on the public demo, nothing once a real admin
     exists, and nothing for a deactivated row. Returns True when it promoted.
     """
+    from app.core.managed_permission import guard_native_admin_promotion
     from app.modules.users.models import User
     from app.modules.users.repository import UserRepository
 
@@ -82,6 +83,12 @@ async def reconcile_demo_admin_role(session: AsyncSession) -> bool:
         return False
     user = (await session.execute(select(User).where(func.lower(User.email) == DEMO_ADMIN_EMAIL))).scalar_one_or_none()
     if user is None or not user.is_active or user.role == "admin":
+        return False
+    try:
+        async with session.begin_nested():
+            await guard_native_admin_promotion(session, user.id, "admin")
+    except HTTPException as exc:
+        logger.warning("Demo administrator promotion skipped: %s", exc.detail)
         return False
     logger.info(
         "Demo administrator %s promoted from %s to admin (no real admin on this install)", user.email, user.role

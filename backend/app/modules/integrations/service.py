@@ -24,6 +24,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.json_merge import merge_metadata
+from app.core.managed_permission import guard_live_actor_admission
 from app.core.url_safety import UnsafeUrlError, resolve_and_validate_external_url
 from app.modules.integrations import webhook_signing as signing
 from app.modules.integrations.models import WebhookDelivery, WebhookEndpoint
@@ -242,10 +243,17 @@ class WebhookService:
                 visible.append(hook)
         matched = visible
 
+        notified = 0
         for hook in matched:
-            await self._deliver(hook, event_type, payload)
+            try:
+                await self._deliver(hook, event_type, payload)
+            except HTTPException as exc:
+                if exc.status_code not in (403, 404):
+                    raise
+                continue
+            notified += 1
 
-        return len(matched)
+        return notified
 
     async def _owner_reaches(
         self,
@@ -282,6 +290,25 @@ class WebhookService:
         the client's system) rather than broadcasting an event to subscribers.
         """
         return await self._deliver(webhook, event_type, payload)
+
+    async def _check_delivery_authority(self, hook: WebhookEndpoint, payload: dict[str, Any]) -> None:
+        """Authorize a current endpoint owner for the actual delivery scope."""
+        from app.dependencies import verify_project_access
+
+        await self.session.refresh(hook)
+        if not hook.is_active:
+            raise HTTPException(403, "Endpoint removed or disabled")
+        await guard_live_actor_admission(self.session, hook.user_id, key="integrations.update")
+        data = payload.get("data")
+        raw_project = payload.get("project_id") or (data.get("project_id") if isinstance(data, dict) else None)
+        try:
+            project_id = UUID(str(raw_project)) if raw_project is not None else hook.project_id
+        except (ValueError, TypeError):
+            raise HTTPException(403, "Invalid webhook project") from None
+        if hook.project_id is not None and project_id != hook.project_id:
+            raise HTTPException(403, "Webhook project changed")
+        if project_id is not None:
+            await verify_project_access(project_id, str(hook.user_id), self.session)
 
     async def send_test(self, webhook: WebhookEndpoint) -> WebhookDelivery:
         """Send a ``ping`` to the endpoint once and return the delivery record. Never retried."""
@@ -327,17 +354,27 @@ class WebhookService:
         await self.session.commit()
 
         gate = asyncio.Semaphore(_RETRY_CONCURRENCY)
+        authorization_lock = asyncio.Lock()
 
-        async def send(delivery: WebhookDelivery, hook: WebhookEndpoint | None) -> SendResult | None:
-            if hook is None or not hook.is_active:
-                return None
+        async def send(delivery: WebhookDelivery, hook: WebhookEndpoint | None) -> SendResult | HTTPException | None:
             async with gate:
+                # The worker shares one SQLAlchemy session. Serialize its reads,
+                # but keep the HTTP requests concurrent.
+                async with authorization_lock:
+                    if hook is None or not hook.is_active:
+                        return None
+                    try:
+                        await self._check_delivery_authority(hook, delivery.payload)
+                    except HTTPException as exc:
+                        return exc
+                    url, secret = hook.url, hook.secret
+                    event_type, delivery_id, body = delivery.event_type, delivery.id, _encode(delivery.payload)
                 return await send_signed(
-                    url=hook.url,
-                    secret=hook.secret,
-                    event_type=delivery.event_type,
-                    delivery_id=delivery.id,
-                    body=_encode(delivery.payload),
+                    url=url,
+                    secret=secret,
+                    event_type=event_type,
+                    delivery_id=delivery_id,
+                    body=body,
                 )
 
         results = await asyncio.gather(*(send(d, h) for d, h in jobs))
@@ -346,6 +383,12 @@ class WebhookService:
                 delivery.status = "dead"
                 delivery.next_retry_at = None
                 delivery.last_error = "Endpoint removed or disabled"
+                continue
+            if isinstance(outcome, HTTPException):
+                delivery.last_error = str(outcome.detail)
+                if outcome.status_code != 503:
+                    delivery.status = "dead"
+                    delivery.next_retry_at = None
                 continue
             self._apply(delivery, hook, outcome, now=now, retry=True)
         await self.session.commit()
@@ -364,6 +407,7 @@ class WebhookService:
         retry: bool = True,
     ) -> WebhookDelivery:
         """Create the delivery row, make the first attempt now, record the outcome."""
+        await self._check_delivery_authority(hook, payload)
         delivery = WebhookDelivery(
             webhook_id=hook.id,
             event_type=event_type,

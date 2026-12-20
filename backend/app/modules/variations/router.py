@@ -430,10 +430,13 @@ async def approve_variation_request(
     # let a Manager approve a small variation at a large number, which is the
     # same authorisation hole the gate was added to close, reopened by the
     # field that lets the approver name a different amount.
+    approved_amount = body.decided_amount
+    if approved_amount is None:
+        approved_amount = existing.submitted_boq_total
+    if approved_amount is None:
+        approved_amount = existing.estimated_cost_impact
     ensure_high_value_authorised(
-        max(existing.estimated_cost_impact, body.decided_amount)
-        if body.decided_amount is not None
-        else existing.estimated_cost_impact,
+        max(abs(existing.estimated_cost_impact), abs(approved_amount)),
         payload=payload,
         threshold=await project_high_value_threshold(session, existing.project_id, existing.currency),
     )

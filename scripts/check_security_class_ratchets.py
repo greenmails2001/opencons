@@ -177,7 +177,7 @@ def _called_names(fn: ast.AST) -> set[str]:
     return out
 
 
-def _router_level_auth(tree: ast.Module) -> set[str]:
+def _router_level_auth(tree: ast.Module, *, admin_only: bool = False) -> set[str]:
     """Router variables built with an auth dependency in ``dependencies=``."""
     authed: set[str] = set()
     for node in tree.body:
@@ -190,7 +190,11 @@ def _router_level_auth(tree: ast.Module) -> set[str]:
         if callee != "APIRouter":
             continue
         for kw in value.keywords:
-            if kw.arg == "dependencies" and _names_in(kw.value) & AUTH_NAMES:
+            if kw.arg != "dependencies":
+                continue
+            names = _names_in(kw.value)
+            guarded = _is_admin_only(names, kw.value) if admin_only else bool(names & AUTH_NAMES)
+            if guarded:
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 authed.update(t.id for t in targets if isinstance(t, ast.Name))
     return authed
@@ -329,6 +333,7 @@ def collect(app_dir: Path = APP, root: Path = ROOT) -> dict[str, set[str]]:
         module = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
         aliases = _module_alias_names(tree)
         authed_routers = _router_level_auth(tree)
+        admin_routers = _router_level_auth(tree, admin_only=True)
 
         for fn, owner, label, dec in _routes(tree):
             key = f"{rel}::{label}"
@@ -354,7 +359,7 @@ def collect(app_dir: Path = APP, root: Path = ROOT) -> dict[str, set[str]]:
                 continue
             if resolver.reaches_access_check(module, fn):
                 continue
-            if _is_admin_only(sig_names, dec) or _is_admin_only(sig_names, fn):
+            if owner in admin_routers or _is_admin_only(sig_names, dec) or _is_admin_only(sig_names, fn):
                 continue
             found["project_access"].add(key)
 

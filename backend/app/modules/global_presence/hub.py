@@ -40,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -60,6 +61,7 @@ class ConnectionInfo:
     connected_at: datetime
     last_active_at: datetime
     project_id: uuid.UUID | None = None
+    can_receive: Callable[[uuid.UUID], Awaitable[bool]] | None = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,7 @@ class GlobalPresenceHub:
         user_id: uuid.UUID,
         user_name: str,
         route: str = "/",
+        can_receive: Callable[[uuid.UUID], Awaitable[bool]] | None = None,
     ) -> None:
         """Register ``ws`` outside any project. It sees nobody until it reports one."""
         now = datetime.now(UTC)
@@ -114,6 +117,7 @@ class GlobalPresenceHub:
             status="active",
             connected_at=now,
             last_active_at=now,
+            can_receive=can_receive,
         )
         async with self._lock:
             self._connections[ws] = info
@@ -219,14 +223,19 @@ class GlobalPresenceHub:
         if project_id is None:
             return 0
         async with self._lock:
-            targets = [ws for ws, info in self._connections.items() if info.project_id == project_id]
+            targets = [(ws, info) for ws, info in self._connections.items() if info.project_id == project_id]
 
         sent = 0
         dead: list[WebSocket] = []
-        for ws in targets:
+        for ws, info in targets:
             if ws is exclude:
                 continue
             try:
+                if info.can_receive is not None and not await info.can_receive(project_id):
+                    dead.append(ws)
+                    continue
+                if self._connections.get(ws) is not info or info.project_id != project_id:
+                    continue
                 await ws.send_json(event)
                 sent += 1
             except Exception:  # noqa: BLE001 - dead socket

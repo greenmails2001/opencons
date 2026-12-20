@@ -482,7 +482,7 @@ async def design_mcp(request: Request, session: SessionDep) -> Response:
     owned = cost_scope.in_request()
     cost_token = cost_scope.bind_caller(principal.user_id)
     try:
-        dispatcher = _server_class()(session, principal).dispatcher()
+        dispatcher = _server_class()(session, principal).dispatcher(request)
         answer = await dispatcher.handle_body(body)
     finally:
         if not owned:

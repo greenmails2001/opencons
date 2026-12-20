@@ -243,7 +243,7 @@ async def assert_entity_not_hidden(
 
 
 def hidden_entity_ids_subquery(
-    project_id: uuid.UUID,
+    project_id,
     entity_type: str,
     user_id: uuid.UUID,
 ):
@@ -281,4 +281,21 @@ def hidden_entity_ids_subquery(
             TeamMembership.user_id == user_id,
         )
     )
-    return restricted.except_(allowed).scalar_subquery()
+    return restricted.correlate_except(Team, EntityVisibility).except_(
+        allowed.correlate_except(Team, EntityVisibility, TeamMembership)
+    ).scalar_subquery()
+
+
+def team_visible_record(project_id, entity_type: str, record_id, user_id: uuid.UUID):
+    """Narrow an already authorized query before counts and pagination."""
+    from sqlalchemy import String, cast
+
+    from app.modules.projects.models import Project
+
+    owns_project = (
+        select(Project.id)
+        .where(Project.id == project_id, Project.owner_id == user_id)
+        .correlate_except(Project)
+        .exists()
+    )
+    return owns_project | ~cast(record_id, String).in_(hidden_entity_ids_subquery(project_id, entity_type, user_id))

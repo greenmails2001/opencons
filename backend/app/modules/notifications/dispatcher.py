@@ -47,6 +47,7 @@ import httpx
 from sqlalchemy import select
 
 from app.core.events import Event, event_bus
+from app.core.managed_permission import guard_live_actor_admission
 from app.core.url_safety import UnsafeUrlError, resolve_and_validate_external_url
 from app.database import async_session_factory
 from app.modules.notifications.email_render import digest_heading, digest_subject, render_notification_email
@@ -103,9 +104,8 @@ async def close_http_client() -> None:
 
 async def _resolve_user_email(user_id: str) -> tuple[str | None, str | None, str | None]:
     """Look up the user's email, display name and locale.  Returns
-    ``(None, None, None)`` when the user has been hard-deleted between the
-    dispatch decision and the actual send, or is deactivated or erased:
-    those keep their in-app notifications but get no mail.
+    ``(None, None, None)`` when the recipient is unavailable or their
+    current policy does not admit email delivery.
     """
     try:
         uid = uuid.UUID(str(user_id))
@@ -115,12 +115,8 @@ async def _resolve_user_email(user_id: str) -> tuple[str | None, str | None, str
         async with async_session_factory() as session:
             from app.modules.users.models import User
 
-            user = await session.get(User, uid)
-            if user is None:
-                return None, None, None
-            if not user.is_active or user.deleted_at is not None:
-                logger.debug("dispatcher: user=%s is deactivated, email skipped", user_id)
-                return None, None, None
+            await guard_live_actor_admission(session, uid)
+            user = await session.get_one(User, uid)
             return user.email, user.full_name, user.locale
     except Exception:  # noqa: BLE001
         logger.debug("dispatcher: user lookup failed", exc_info=True)

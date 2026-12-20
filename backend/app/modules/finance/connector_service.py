@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -178,6 +179,7 @@ class ConnectorService:
         trigger: str = "manual",
         triggered_by_event: str | None = None,
         job_run_id: uuid.UUID | None = None,
+        check_authority: Callable[[], Awaitable[None]] | None = None,
     ) -> SyncLog:
         config = await self.get_config_or_404(config_id)
         allowed = (config.direction or "both").lower()
@@ -206,7 +208,11 @@ class ConnectorService:
                     combined.errors.extend(problems)
                 else:
                     if do_push:
+                        if check_authority is not None:
+                            await check_authority()
                         payload = await self._gather_push_payload(config.project_id, combined)
+                        if check_authority is not None:
+                            await check_authority()
                         push_res = await connector.push(payload, dry_run=dry_run)
                         _fold(combined, push_res)
                     if do_pull:

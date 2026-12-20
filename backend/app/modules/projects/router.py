@@ -16,13 +16,14 @@ import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
 from app.core.content_disposition import attachment_disposition
+from app.core.managed_permission import managed_resource_filter
 from app.dependencies import (
     CurrentUserId,
     CurrentUserPayload,
@@ -222,11 +223,15 @@ async def _verify_project_access(
     "Configure region, classification standard, and currency for the project context.",
 )
 async def create_project(
+    request: Request,
+    session: SessionDep,
+    payload: CurrentUserPayload,
     data: ProjectCreate,
     user_id: CurrentUserId,
     service: ProjectService = Depends(_get_service),
 ) -> ProjectResponse:
     """Create a new project."""
+    await RequirePermission("projects.create").restrict_after_native(payload, request, session)
     try:
         project = await service.create_project(data, uuid.UUID(user_id))
         return ProjectResponse.model_validate(project)
@@ -251,6 +256,8 @@ async def create_project(
     "regular users see only their own. Supports pagination and status filter.",
 )
 async def list_projects(
+    request: Request,
+    session: SessionDep,
     user_id: CurrentUserId,
     payload: CurrentUserPayload,
     service: ProjectService = Depends(_get_service),
@@ -272,6 +279,8 @@ async def list_projects(
     filters to that exact status. Omitting ``status`` keeps the default
     behaviour: archived projects are excluded.
     """
+    await RequirePermission("projects.read").restrict_after_native(payload, request, session)
+    allowed = managed_resource_filter(request, "projects.read")
     is_admin = payload.get("role") == "admin"
     # ``all`` is a view sentinel, not a real status value - translate it into
     # "no status filter + include archived" so the listing spans every state.
@@ -288,6 +297,7 @@ async def list_projects(
         status_filter=status_filter,
         include_archived=include_archived,
         is_admin=is_admin,
+        allowed_project_ids=None if allowed is None else {uuid.UUID(value) for value in allowed},
     )
     return [ProjectResponse.model_validate(p) for p in projects]
 
@@ -302,6 +312,7 @@ async def list_projects(
     description="Retrieve a single project by its UUID. Verifies ownership or admin role.",
 )
 async def get_project(
+    request: Request,
     project_id: uuid.UUID,
     user_id: CurrentUserId,
     payload: CurrentUserPayload,
@@ -310,6 +321,7 @@ async def get_project(
 ) -> ProjectResponse:
     """Get project by ID. Accessible by owner, admin, or project team member."""
     project = await _verify_project_access(service, project_id, user_id, session, payload)
+    await RequirePermission("projects.read").restrict_after_native(payload, request, session)
     return ProjectResponse.model_validate(project)
 
 
@@ -324,6 +336,8 @@ async def get_project(
     "Only provided fields are modified. Verifies ownership.",
 )
 async def update_project(
+    request: Request,
+    session: SessionDep,
     project_id: uuid.UUID,
     data: ProjectUpdate,
     user_id: CurrentUserId,
@@ -332,6 +346,7 @@ async def update_project(
 ) -> ProjectResponse:
     """Update project fields. Verifies ownership."""
     await _verify_project_owner(service, project_id, user_id, payload)
+    await RequirePermission("projects.update").restrict_after_native(payload, request, session)
     project = await service.update_project(project_id, data, changed_by=user_id)
     return ProjectResponse.model_validate(project)
 
@@ -406,6 +421,8 @@ async def apply_default_vat_to_drafts(
     include_in_schema=False,
 )
 async def delete_project(
+    request: Request,
+    session: SessionDep,
     project_id: uuid.UUID,
     user_id: CurrentUserId,
     payload: CurrentUserPayload,
@@ -421,6 +438,7 @@ async def delete_project(
 
     try:
         await _verify_project_owner(service, project_id, user_id, payload)
+        await RequirePermission("projects.delete").restrict_after_native(payload, request, session)
         await service.delete_project(project_id, changed_by=user_id)
     except HTTPException:
         raise
@@ -2522,6 +2540,7 @@ async def analytics_overview(
     description="Create a Work Breakdown Structure node for a project. Supports hierarchical nesting via parent_id.",
 )
 async def create_wbs_node(
+    request: Request,
     project_id: uuid.UUID,
     data: WBSCreate,
     user_id: CurrentUserId,
@@ -2531,6 +2550,7 @@ async def create_wbs_node(
 ) -> WBSResponse:
     """Create a WBS node for a project."""
     await _verify_project_owner(service, project_id, user_id, payload)
+    await RequirePermission("projects.update").restrict_after_native(payload, request, session)
 
     from app.modules.projects.models import ProjectWBS
 
@@ -2577,6 +2597,7 @@ async def create_wbs_node(
     description="List all WBS nodes for a project, ordered by sort_order.",
 )
 async def list_wbs_nodes(
+    request: Request,
     project_id: uuid.UUID,
     user_id: CurrentUserId,
     payload: CurrentUserPayload,
@@ -2585,6 +2606,7 @@ async def list_wbs_nodes(
 ) -> list[WBSResponse]:
     """List all WBS nodes for a project (owner, admin or team member)."""
     await _verify_project_access(service, project_id, user_id, session, payload)
+    await RequirePermission("projects.read").restrict_after_native(payload, request, session)
 
     from sqlalchemy import select
 
@@ -2603,6 +2625,7 @@ async def list_wbs_nodes(
     description="Partially update a WBS node. Validates that parent_id does not create a self-reference.",
 )
 async def update_wbs_node(
+    request: Request,
     project_id: uuid.UUID,
     wbs_id: uuid.UUID,
     data: WBSUpdate,
@@ -2613,6 +2636,7 @@ async def update_wbs_node(
 ) -> WBSResponse:
     """Update a WBS node."""
     await _verify_project_owner(service, project_id, user_id, payload)
+    await RequirePermission("projects.update").restrict_after_native(payload, request, session)
 
     from sqlalchemy import update
 
@@ -2670,6 +2694,7 @@ async def update_wbs_node(
     summary="Delete WBS node",
 )
 async def delete_wbs_node(
+    request: Request,
     project_id: uuid.UUID,
     wbs_id: uuid.UUID,
     user_id: CurrentUserId,
@@ -2679,6 +2704,7 @@ async def delete_wbs_node(
 ) -> None:
     """Delete a WBS node."""
     await _verify_project_owner(service, project_id, user_id, payload)
+    await RequirePermission("projects.update").restrict_after_native(payload, request, session)
 
     from sqlalchemy import delete
 
@@ -2700,6 +2726,7 @@ async def delete_wbs_node(
     "Can be linked to a payment percentage for progress billing.",
 )
 async def create_milestone(
+    request: Request,
     project_id: uuid.UUID,
     data: MilestoneCreate,
     user_id: CurrentUserId,
@@ -2709,6 +2736,7 @@ async def create_milestone(
 ) -> MilestoneResponse:
     """Create a project milestone."""
     await _verify_project_owner(service, project_id, user_id, payload)
+    await RequirePermission("projects.update").restrict_after_native(payload, request, session)
 
     from app.modules.projects.models import ProjectMilestone
 
@@ -2734,6 +2762,7 @@ async def create_milestone(
     description="List all milestones for a project, ordered by planned date.",
 )
 async def list_milestones(
+    request: Request,
     project_id: uuid.UUID,
     user_id: CurrentUserId,
     payload: CurrentUserPayload,
@@ -2742,6 +2771,7 @@ async def list_milestones(
 ) -> list[MilestoneResponse]:
     """List all milestones for a project."""
     await _verify_project_owner(service, project_id, user_id, payload)
+    await RequirePermission("projects.read").restrict_after_native(payload, request, session)
 
     from sqlalchemy import select
 
@@ -2770,6 +2800,7 @@ async def list_milestones(
 
 @router.patch("/{project_id}/milestones/{milestone_id}", response_model=MilestoneResponse)
 async def update_milestone(
+    request: Request,
     project_id: uuid.UUID,
     milestone_id: uuid.UUID,
     data: MilestoneUpdate,
@@ -2780,6 +2811,7 @@ async def update_milestone(
 ) -> MilestoneResponse:
     """Update a project milestone."""
     await _verify_project_owner(service, project_id, user_id, payload)
+    await RequirePermission("projects.update").restrict_after_native(payload, request, session)
 
     from sqlalchemy import update
 
@@ -2832,6 +2864,7 @@ async def update_milestone(
 
 @router.delete("/{project_id}/milestones/{milestone_id}", status_code=204)
 async def delete_milestone(
+    request: Request,
     project_id: uuid.UUID,
     milestone_id: uuid.UUID,
     user_id: CurrentUserId,
@@ -2841,6 +2874,7 @@ async def delete_milestone(
 ) -> None:
     """Delete a project milestone."""
     await _verify_project_owner(service, project_id, user_id, payload)
+    await RequirePermission("projects.update").restrict_after_native(payload, request, session)
 
     from sqlalchemy import delete
 
