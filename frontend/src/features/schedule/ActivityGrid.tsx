@@ -9,7 +9,7 @@ import { useToastStore } from '@/stores/useToastStore';
 import { listCalendars } from '@/features/schedule-advanced/api';
 import { listAssignmentsForActivity, listResources } from '@/features/resources/api';
 import { AssigneePicker, type AssigneeValue } from '@/features/contacts/AssigneePicker';
-import { scheduleApi, type Activity, type ActivityMoveRequest } from './api';
+import { scheduleApi, type Activity, type ActivityMoveRequest, type EvmMethod } from './api';
 import { siblingMoves } from './activityMove';
 import { orderAsTree } from './activityTree';
 import { ActivityDeleteDialog, activityDeleteTarget, type ActivityDeleteTarget } from './ActivityDeleteDialog';
@@ -17,6 +17,8 @@ import { scheduleErrorMessage } from './errors';
 import { fmtList } from '@/shared/lib/formatters';
 import { useHasPermission } from '@/shared/lib/permissionGates';
 import { useRoleReason } from '@/shared/lib/permissionReason';
+import { StationLocationEditor } from '@/shared/ui/StationLocationEditor';
+import { WideModal } from '@/shared/ui/WideModal';
 
 const TYPES = ['task', 'milestone', 'summary'] as const;
 
@@ -110,6 +112,8 @@ export function ActivityGrid({
   const addToast = useToastStore((s) => s.addToast);
 
   const [deleteTarget, setDeleteTarget] = useState<ActivityDeleteTarget | null>(null);
+  const [locationTarget, setLocationTarget] = useState<Activity | null>(null);
+  const [stationFilter, setStationFilter] = useState('');
   const canDelete = useHasPermission('schedule.delete');
   const canDeleteReason = useRoleReason(canDelete, 'editor');
   const canMove = useHasPermission('schedule.update');
@@ -244,7 +248,12 @@ export function ActivityGrid({
   const updateMutation = useMutation({
     mutationFn: ({ id, body }: { id: string; body: Partial<Activity> }) =>
       scheduleApi.updateActivity(id, body),
-    onSuccess: invalidateGantt,
+    onSuccess: (_activity, { body }) => {
+      if ('evm_method' in body || 'evm_completed_on' in body) {
+        void queryClient.invalidateQueries({ queryKey: ['schedule', scheduleId] });
+      }
+      return invalidateGantt();
+    },
     onError: (error: Error) => {
       addToast({
         type: 'error',
@@ -420,6 +429,7 @@ export function ActivityGrid({
   const columns = useMemo(
     () => [
       { key: 'wbs', label: t('schedule.wbs_code', { defaultValue: 'WBS' }), align: 'left' as const },
+      { key: 'station', label: t('survey.setting_out.col.chainage', { defaultValue: 'Chainage (m)' }), align: 'left' as const },
       { key: 'name', label: t('schedule.activity_name', { defaultValue: 'Activity' }), align: 'left' as const },
       { key: 'type', label: t('schedule.activity_type', { defaultValue: 'Type' }), align: 'left' as const },
       { key: 'section', label: t('schedule.parent_section', { defaultValue: 'Parent section' }), align: 'left' as const },
@@ -427,6 +437,7 @@ export function ActivityGrid({
       { key: 'end', label: t('schedule.end_date', { defaultValue: 'End' }), align: 'left' as const },
       { key: 'duration', label: t('schedule.duration', { defaultValue: 'Duration' }), align: 'right' as const },
       { key: 'progress', label: t('schedule.progress', { defaultValue: 'Progress' }), align: 'right' as const },
+      { key: 'evm-method', label: t('schedule.evm_measurement_method', { defaultValue: 'EVM method' }), align: 'left' as const },
       { key: 'calendar', label: t('schedule.calendar.column', { defaultValue: 'Calendar' }), align: 'left' as const },
       { key: 'constraint', label: t('schedule.constraint_col', { defaultValue: 'Constraint' }), align: 'left' as const },
       { key: 'resources', label: t('schedule.assigned_resources', { defaultValue: 'Resources' }), align: 'left' as const },
@@ -448,6 +459,16 @@ export function ActivityGrid({
           })}
         </span>
         <div className="flex items-center gap-2">
+          <input
+            type="number"
+            min="0"
+            step="0.001"
+            className="oe-input oe-input-sm max-w-44"
+            aria-label={`${t('common.filter', { defaultValue: 'Filter' })} ${t('survey.setting_out.col.chainage', { defaultValue: 'Chainage (m)' })}`}
+            placeholder={t('survey.setting_out.col.chainage', { defaultValue: 'Chainage (m)' })}
+            value={stationFilter}
+            onChange={(event) => setStationFilter(event.target.value)}
+          />
           <Button
             variant="secondary"
             size="sm"
@@ -494,7 +515,7 @@ export function ActivityGrid({
             </tr>
           </thead>
           <tbody>
-            {activities.length === 0 ? (
+            {activities.every((a) => !matchesStation(a, stationFilter)) ? (
               <tr>
                 <td
                   colSpan={columns.length}
@@ -507,6 +528,7 @@ export function ActivityGrid({
               </tr>
             ) : (
               activities.map((a, rowIdx) => {
+                if (!matchesStation(a, stationFilter)) return null;
                 const isCritical = criticalActivityIds?.has(a.id) ?? false;
                 const depCount = a.dependencies?.length ?? 0;
                 const isMilestone = a.activity_type === 'milestone';
@@ -543,6 +565,18 @@ export function ActivityGrid({
                   >
                     <td className="tabular-nums text-content-tertiary">
                       {a.wbs_code || '-'}
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="rounded-md px-2 py-1 text-left tabular-nums hover:bg-surface-secondary"
+                        aria-label={`${t('construction_control.field.location', { defaultValue: 'Location' })} ${a.name}`}
+                        onClick={() => setLocationTarget(a)}
+                      >
+                        {a.station_chainage_m ?? (a.latitude != null && a.longitude != null
+                          ? `${a.latitude}, ${a.longitude}`
+                          : t('construction_control.field.location', { defaultValue: 'Location' }))}
+                      </button>
                     </td>
                     <td>
                       <div className="flex items-center gap-1.5" style={{ paddingLeft: `${(depthMap[a.id] ?? 0) * 16}px` }}>
@@ -666,6 +700,35 @@ export function ActivityGrid({
                       <Badge variant={isCritical ? 'error' : 'neutral'} size="sm">
                         {a.progress_pct}%
                       </Badge>
+                    </td>
+                    <td>
+                      <select
+                        aria-label={t('schedule.evm_measurement_method', { defaultValue: 'EVM method' })}
+                        className={CELL_INPUT_CLS}
+                        value={a.evm_method ?? 'linear'}
+                        disabled={cellsDisabled || !canMove}
+                        onChange={(e) => updateMutation.mutate({ id: a.id, body: { evm_method: e.target.value as EvmMethod } })}
+                      >
+                        <option value="linear">{t('schedule.evm_linear')}</option>
+                        <option value="milestone">{t('schedule.milestone')}</option>
+                        <option value="zero_hundred">0-100</option>
+                      </select>
+                      {a.evm_method === 'zero_hundred' && (
+                        <input
+                          key={a.evm_completed_on ?? ''}
+                          type="date"
+                          aria-label={t('schedule.evm_completed_on', { defaultValue: 'Completed on' })}
+                          defaultValue={a.evm_completed_on ?? ''}
+                          className={CELL_INPUT_CLS}
+                          disabled={cellsDisabled || !canMove}
+                          onBlur={(e) => {
+                            const value = e.target.value || null;
+                            if (value !== (a.evm_completed_on ?? null)) {
+                              updateMutation.mutate({ id: a.id, body: { evm_completed_on: value } });
+                            }
+                          }}
+                        />
+                      )}
                     </td>
                     <td>
                       <select
@@ -834,8 +897,35 @@ export function ActivityGrid({
         onCancel={() => setDeleteTarget(null)}
         onDelete={(cascade) => deleteTarget && deleteMutation.mutate({ id: deleteTarget.id, cascade })}
       />
+      {locationTarget && (
+        <WideModal
+          open
+          title={t('construction_control.field.location', { defaultValue: 'Location' })}
+          subtitle={locationTarget.name}
+          size="md"
+          busy={updateMutation.isPending}
+          onClose={() => setLocationTarget(null)}
+        >
+          <StationLocationEditor
+            key={locationTarget.id}
+            location={locationTarget}
+            disabled={!canMove}
+            busy={updateMutation.isPending}
+            onSave={(body) =>
+              updateMutation.mutate(
+                { id: locationTarget.id, body },
+                { onSuccess: () => setLocationTarget(null) },
+              )
+            }
+          />
+        </WideModal>
+      )}
     </Card>
   );
+}
+
+function matchesStation(activity: Activity, filter: string): boolean {
+  return filter === '' || (activity.station_chainage_m != null && Number(activity.station_chainage_m) === Number(filter));
 }
 
 /**

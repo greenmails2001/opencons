@@ -534,6 +534,8 @@ class CommissioningService:
     ) -> CxIssue:
         """Create an issue against a system."""
         await self.get_system(system_id)
+        if data.severity == "critical" and data.status == "closed":
+            raise HTTPException(status_code=409, detail="A critical issue requires independent QA verification.")
         closed_at = datetime.now(UTC).isoformat() if data.status == "closed" else None
         self.findings = await run_gate(
             {"issue": {"severity": data.severity, "status": data.status, "resolution": data.resolution}},
@@ -594,6 +596,13 @@ class CommissioningService:
                 merge_metadata(getattr(issue, "metadata_", None), incoming) if isinstance(incoming, dict) else incoming
             )
         new_status = fields.get("status")
+        severity = fields.get("severity", issue.severity)
+        if issue.severity == "critical" and severity != "critical":
+            raise HTTPException(status_code=409, detail="A critical issue requires independent QA verification.")
+        if (new_status or prior_status) == "closed" and severity == "critical" and (
+            not user_id or user_id == issue.raised_by or (prior_status == "closed" and issue.severity != "critical")
+        ):
+            raise HTTPException(status_code=403, detail="A different QA verifier must close this critical issue.")
         if fields.keys() & {"severity", "status", "resolution"}:
             self.findings = await run_gate(
                 {
@@ -622,7 +631,9 @@ class CommissioningService:
 
     async def delete_issue(self, issue_id: uuid.UUID) -> None:
         """Delete an issue."""
-        await self.get_issue(issue_id)
+        issue = await self.get_issue(issue_id)
+        if issue.severity == "critical":
+            raise HTTPException(status_code=409, detail="A critical issue requires independent QA verification.")
         await self.issue_repo.delete(issue_id)
 
     # ── Stats ─────────────────────────────────────────────────────────────

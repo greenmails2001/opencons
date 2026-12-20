@@ -243,6 +243,30 @@ class PreconditionIn(_In):
     _c = field_validator("code")(_one_of(vocab.PREDICATES))
 
 
+class TestCriterion(_In):
+    key: str = Field(pattern=_CODE, max_length=40)
+    label: str = Field(min_length=1, max_length=120)
+    unit: str = Field(min_length=1, max_length=20)
+    operator: Literal["lt", "lte", "gt", "gte", "eq"]
+    limit: Decimal = Field(max_digits=20, decimal_places=8, allow_inf_nan=False)
+
+
+class StageTestDraftIn(_In):
+    measurements: dict[str, Decimal] = Field(default_factory=dict, max_length=50)
+
+    @field_validator("measurements")
+    @classmethod
+    def _finite(cls, value: dict[str, Decimal]) -> dict[str, Decimal]:
+        if any(not number.is_finite() or abs(number) > Decimal("1e12") for number in value.values()):
+            raise ValueError("measurements must be finite and within +/- 1e12")
+        return value
+
+
+class StageTestActionIn(_In):
+    action: Literal["submit", "review", "approve", "revise"]
+    severity: Literal["low", "medium", "high", "critical"] = "high"
+
+
 class StageDefIn(_In):
     code: str = Field(pattern=_CODE, max_length=40)
     order: int = Field(ge=0, le=1000)
@@ -252,8 +276,21 @@ class StageDefIn(_In):
     preconditions: list[PreconditionIn] = Field(default_factory=list, max_length=20)
     evidence_types: list[str] = Field(default_factory=list, max_length=50)
     applies_to: dict[str, Any] = Field(default_factory=lambda: {"mode": "all"})
+    measurement_schemas: dict[str, list[TestCriterion]] = Field(default_factory=dict, max_length=25)
 
     _p = field_validator("release_party_role")(_one_of(vocab.PARTY_ROLES))
+
+    @field_validator("measurement_schemas")
+    @classmethod
+    def _validate_measurement_schemas(
+        cls, value: dict[str, list[TestCriterion]]
+    ) -> dict[str, list[TestCriterion]]:
+        for equipment_type, fields in value.items():
+            if not equipment_type.strip() or len(equipment_type) > 80:
+                raise ValueError("equipment type must have 1 to 80 characters")
+            if not 1 <= len(fields) <= 50 or len({field.key for field in fields}) != len(fields):
+                raise ValueError("each equipment type needs 1 to 50 measurement fields with unique keys")
+        return value
 
 
 class StageDefPatch(_In):
@@ -265,8 +302,15 @@ class StageDefPatch(_In):
     preconditions: list[PreconditionIn] | None = Field(default=None, max_length=20)
     evidence_types: list[str] | None = Field(default=None, max_length=50)
     applies_to: dict[str, Any] | None = None
+    measurement_schemas: dict[str, list[TestCriterion]] = Field(default_factory=dict, max_length=25)
 
     _p = field_validator("release_party_role")(_one_of(vocab.PARTY_ROLES))
+    @field_validator("measurement_schemas")
+    @classmethod
+    def _validate_measurement_schemas(
+        cls, value: dict[str, list[TestCriterion]]
+    ) -> dict[str, list[TestCriterion]]:
+        return StageDefIn._validate_measurement_schemas(value)
 
 
 class StageResultIn(_In):

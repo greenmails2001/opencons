@@ -83,6 +83,7 @@ export const PERMISSION_MIN_ROLE = {
   'central_purchasing.award': 'manager',
   'survey.write': 'editor',
   'survey.confirm': 'manager',
+  'geo_hub.update': 'editor',
   'rfq.update': 'editor',
   'costs.update': 'editor',
   'costs.delete': 'manager',

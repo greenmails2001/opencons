@@ -36,6 +36,7 @@ from app.modules.closeout import checklist_templates as templates
 from app.modules.closeout.cover_pdf import render_cover_pdf
 from app.modules.closeout.models import CloseoutBinding, CloseoutPackage, CloseoutSlot
 from app.modules.closeout.repository import CloseoutRepository
+from app.modules.construction_control.critical_defects import require_critical_clear
 
 logger = logging.getLogger(__name__)
 
@@ -371,6 +372,10 @@ class CloseoutService:
         if package.status == "issued":
             return package
 
+        await require_critical_clear(self.session, package.project_id)
+        from app.modules.closeout.dossier_service import DossierService
+
+        await DossierService(self.session).require_strict_release(package)
         gaps = await self.gaps(package)
         if package.required_slot_count <= 0 or gaps:
             raise HTTPException(
@@ -704,6 +709,9 @@ class CloseoutService:
         Re-clicking Build with no slot / binding changes returns the same
         JobRun via the idempotency key.
         """
+        from app.modules.closeout.dossier_service import DossierService
+
+        await DossierService(self.session).require_strict_release(package)
         slots = await self.repo.list_slots(package.id)
         bindings = await self.repo.list_bindings_for_package(package.id)
         rev = self._slot_revision_hash(slots, bindings)

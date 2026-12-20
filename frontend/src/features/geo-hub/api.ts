@@ -6,6 +6,7 @@
  */
 
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut, ApiError } from '@/shared/lib/api';
+import type { StationLocation } from '@/shared/ui/StationLocationEditor';
 import { useAuthStore } from '@/stores/useAuthStore';
 
 import type {
@@ -676,6 +677,10 @@ export function surveyFromScan(body: {
   platform: SurveyPlatform;
 }): Promise<SurveyCapture> {
   return apiPost<SurveyCapture, typeof body>(`/v1/geo-hub/surveys/from-scan`, body);
+}
+
+export function updateSurvey(id: string, body: StationLocation): Promise<SurveyCapture> {
+  return apiPatch<SurveyCapture>(`/v1/geo-hub/surveys/${id}`, body);
 }
 
 export function deleteSurvey(id: string): Promise<void> {

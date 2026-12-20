@@ -412,6 +412,7 @@ async def download_package(
             status_code=status.HTTP_409_CONFLICT,
             detail="Closeout package has not been built yet - run Build first",
         )
+    await DossierService(session=service.session).require_strict_release(package)
     try:
         data = await get_storage_backend().get(package.package_key)
     except FileNotFoundError as exc:
@@ -473,12 +474,15 @@ async def get_dossier_config(
 async def put_dossier_config(
     package_id: uuid.UUID,
     body: DossierConfig,
+    payload: CurrentUserPayload,
     user_id: CurrentUserId = None,  # type: ignore[assignment]
     _perm: None = Depends(RequirePermission("closeout.update")),
     service: DossierService = Depends(_dossier_service),
 ) -> DossierConfig:
     """Edit the dossier checklist (only the fields sent change)."""
     package = await _load_package_and_verify(service.closeout, package_id, user_id)
+    if body.strict_release is not None or service.get_config(package)["strict_release"]:
+        await _require_signoff(payload)
     cfg = await service.set_config(package, body.model_dump(exclude_none=True))
     return DossierConfig(**cfg)
 

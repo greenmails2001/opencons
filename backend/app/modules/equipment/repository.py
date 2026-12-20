@@ -5,10 +5,11 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import desc, func, select, update
+from sqlalchemy import String, cast, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.orm.util import identity_key
@@ -21,11 +22,13 @@ from app.modules.equipment.models import (
     EquipmentType,
     FuelLog,
     Inspection,
+    ITSEquipment,
     MaintenanceSchedule,
     MaintenanceWorkOrder,
     PartsLog,
     TelemetryReading,
 )
+from app.modules.equipment.schemas import CALIBRATION_WARNING_DAYS, ITSCalibrationStatus
 
 
 class _BaseRepository:
@@ -89,6 +92,10 @@ class EquipmentRepository(_BaseRepository):
         result = await self.session.execute(select(Equipment).where(Equipment.code == code))
         return result.scalar_one_or_none()
 
+    async def get_for_update(self, equipment_id: uuid.UUID) -> Equipment | None:
+        stmt = select(Equipment).where(Equipment.id == equipment_id).with_for_update()
+        return await self.session.scalar(stmt)
+
     async def list_(
         self,
         *,
@@ -97,6 +104,8 @@ class EquipmentRepository(_BaseRepository):
         status: str | None = None,
         type_code: str | None = None,
         ownership: str | None = None,
+        search: str = "",
+        calibration_status: ITSCalibrationStatus | None = None,
     ) -> tuple[list[Equipment], int]:
         base = select(Equipment)
         if status is not None:
@@ -105,6 +114,33 @@ class EquipmentRepository(_BaseRepository):
             base = base.where(Equipment.type_code == type_code)
         if ownership is not None:
             base = base.where(Equipment.ownership == ownership)
+        if search or calibration_status is not None:
+            base = base.outerjoin(ITSEquipment, ITSEquipment.equipment_id == Equipment.id)
+        if search:
+            searchable = (
+                Equipment.code,
+                Equipment.name,
+                Equipment.manufacturer,
+                Equipment.model,
+                Equipment.serial,
+                cast(ITSEquipment.mac_address, String),
+                func.host(ITSEquipment.ip_address),
+                ITSEquipment.co_reference,
+                ITSEquipment.cq_reference,
+                cast(ITSEquipment.station_chainage_m, String),
+            )
+            base = base.where(or_(*(column.icontains(search, autoescape=True) for column in searchable)))
+        if calibration_status is not None:
+            today = datetime.now(UTC).date()
+            warning_deadline = today + timedelta(days=CALIBRATION_WARNING_DAYS)
+            expiry = ITSEquipment.calibration_expires_on
+            conditions = {
+                "not_recorded": expiry.is_(None),
+                "valid": expiry > warning_deadline,
+                "due_soon": expiry.between(today, warning_deadline),
+                "expired": expiry < today,
+            }
+            base = base.where(ITSEquipment.id.is_not(None), conditions[calibration_status])
 
         count_stmt = select(func.count()).select_from(base.subquery())
         total = (await self.session.execute(count_stmt)).scalar_one()

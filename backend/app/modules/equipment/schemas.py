@@ -4,19 +4,72 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+import re
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from ipaddress import ip_address
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer, field_validator
 
 from app.core.decimal_types import Decimal18_4
+from app.core.station_location import StationLocationFields
 
 # Reused enum-like patterns
 _ISO_DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
 
 REQUIRED_CERTIFICATES_KEY = "required_certificates"
+CALIBRATION_WARNING_DAYS = 30
+ITSCalibrationStatus = Literal["not_recorded", "valid", "due_soon", "expired"]
+
+
+class ITSEquipmentFields(StationLocationFields):
+    """Fixed ITS position, network identity and certificate references."""
+
+    model_config = ConfigDict(str_strip_whitespace=True, from_attributes=True)
+
+    kind: Literal["camera_anpr", "wim_sensor", "plc_cabinet", "other"]
+    mac_address: str | None = Field(default=None, max_length=17)
+    ip_address: str | None = Field(default=None, max_length=45)
+    co_reference: str | None = Field(default=None, min_length=1, max_length=150)
+    cq_reference: str | None = Field(default=None, min_length=1, max_length=150)
+    calibration_expires_on: date | None = None
+
+    @field_validator("mac_address")
+    @classmethod
+    def normalize_mac(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not re.fullmatch(r"[0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\1){4}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{12}", value):
+            raise ValueError("Enter a 48-bit MAC address")
+        digits = value.replace("-", "").replace(":", "").lower()
+        return ":".join(digits[start : start + 2] for start in range(0, len(digits), 2))
+
+    @field_validator("ip_address", mode="before")
+    @classmethod
+    def normalize_ip(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        address = str(value).strip()
+        if "%" in address:
+            raise ValueError("Enter a host IP address without a zone identifier")
+        return str(ip_address(address))
+
+
+class ITSEquipmentResponse(ITSEquipmentFields):
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def calibration_status(self) -> ITSCalibrationStatus:
+        expiry = self.calibration_expires_on
+        today = datetime.now(UTC).date()
+        if expiry is None:
+            return "not_recorded"
+        if expiry < today:
+            return "expired"
+        if expiry <= today + timedelta(days=CALIBRATION_WARNING_DAYS):
+            return "due_soon"
+        return "valid"
 
 
 def clean_certificates(values: object) -> list[str]:
@@ -108,6 +161,7 @@ class EquipmentCreate(BaseModel):
     manufacturer: str | None = Field(default=None, max_length=255)
     model: str | None = Field(default=None, max_length=255)
     serial: str | None = Field(default=None, max_length=255)
+    its: ITSEquipmentFields | None = None
     year: int | None = Field(default=None, ge=1900, le=2100)
     ownership: str = Field(
         default="owned",
@@ -151,6 +205,7 @@ class EquipmentUpdate(BaseModel):
     manufacturer: str | None = Field(default=None, max_length=255)
     model: str | None = Field(default=None, max_length=255)
     serial: str | None = Field(default=None, max_length=255)
+    its: ITSEquipmentFields | None = None
     year: int | None = Field(default=None, ge=1900, le=2100)
     ownership: str | None = Field(default=None, pattern=r"^(owned|rented|leased)$")
     status: str | None = Field(
@@ -193,6 +248,7 @@ class EquipmentResponse(BaseModel):
     manufacturer: str | None = None
     model: str | None = None
     serial: str | None = None
+    its: ITSEquipmentResponse | None = None
     year: int | None = None
     ownership: str
     status: str

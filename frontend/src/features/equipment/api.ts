@@ -7,6 +7,7 @@
  */
 
 import { apiGet, apiPost, apiPatch, apiDelete, type Page } from '@/shared/lib/api';
+import type { StationLocation } from '@/shared/ui/StationLocationEditor';
 
 /* ── Types ─────────────────────────────────────────────────────────────── */
 
@@ -30,6 +31,18 @@ export type InspectionType =
 export type InspectionResult = 'pass' | 'fail' | 'conditional';
 export type DamageSeverity = 'minor' | 'major' | 'critical';
 export type DamageStatus = 'reported' | 'under_repair' | 'repaired';
+export type ITSKind = 'camera_anpr' | 'wim_sensor' | 'plc_cabinet' | 'other';
+export type CalibrationStatus = 'not_recorded' | 'valid' | 'due_soon' | 'expired';
+
+export interface ITSProfile extends StationLocation {
+  kind: ITSKind;
+  mac_address?: string | null;
+  ip_address?: string | null;
+  co_reference?: string | null;
+  cq_reference?: string | null;
+  calibration_expires_on?: string | null;
+  calibration_status?: CalibrationStatus;
+}
 
 /** English fallbacks for `equipment.damage.severity_*` and `equipment.damage.status_*`.
  *  The damage badges and pickers printed the raw enum (`under_repair`) to every reader. */
@@ -53,6 +66,7 @@ export interface Equipment {
   manufacturer?: string | null;
   model?: string | null;
   serial?: string | null;
+  its?: ITSProfile | null;
   year?: number | null;
   ownership: Ownership;
   status: EquipmentStatus;
@@ -83,7 +97,8 @@ export interface CreateEquipmentPayload {
   type_code?: string;
   manufacturer?: string;
   model?: string;
-  serial?: string;
+  serial?: string | null;
+  its?: Omit<ITSProfile, 'calibration_status'> | null;
   year?: number;
   ownership?: Ownership;
   status?: EquipmentStatus;
@@ -349,6 +364,8 @@ export function listEquipment(params?: {
   status?: string;
   type?: string;
   ownership?: string;
+  search?: string;
+  calibration_status?: CalibrationStatus;
 }): Promise<Page<Equipment>> {
   const qs = new URLSearchParams();
   if (params?.offset !== undefined) qs.set('offset', String(params.offset));
@@ -356,6 +373,8 @@ export function listEquipment(params?: {
   if (params?.status) qs.set('status', params.status);
   if (params?.type) qs.set('type', params.type);
   if (params?.ownership) qs.set('ownership', params.ownership);
+  if (params?.search) qs.set('search', params.search);
+  if (params?.calibration_status) qs.set('calibration_status', params.calibration_status);
   const q = qs.toString();
   /* The `?` is inside the template on purpose, rather than the usual
      `${q ? `?${q}` : ''}` suffix. That idiom puts a space inside the string

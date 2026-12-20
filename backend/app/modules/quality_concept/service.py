@@ -1309,6 +1309,7 @@ class QualityConceptService:
         fields = data.model_dump()
         fields["preconditions"] = [dict(p) for p in fields["preconditions"]]
         fields["owner_user_id"] = data.owner_user_id
+        fields["measurement_schemas"] = data.model_dump(mode="json")["measurement_schemas"]
         await self._check_users(project_id, [data.owner_user_id])
         try:
             async with self.session.begin_nested():
@@ -1326,6 +1327,8 @@ class QualityConceptService:
             fields["preconditions"] = [dict(p) for p in fields["preconditions"]]
         if "release_user_ids" in fields:
             fields["release_user_ids"] = [str(u) for u in fields["release_user_ids"]]
+        if "measurement_schemas" in fields:
+            fields["measurement_schemas"] = data.model_dump(mode="json")["measurement_schemas"]
         await self._check_users(project_id, [fields.get("owner_user_id"), *fields.get("release_user_ids", [])])
         return await self.patch_row(CommissioningStageDef, project_id, stage_id, fields)
 
@@ -1501,9 +1504,17 @@ class QualityConceptService:
             raise not_found("not_found")
         return row
 
-    async def open_test(self, project_id: uuid.UUID, progress_id: uuid.UUID, actor: uuid.UUID) -> StageProgress:
+    async def open_test(
+        self, project_id: uuid.UUID, progress_id: uuid.UUID, actor: uuid.UUID, *, report_revision: bool = False
+    ) -> StageProgress:
+        from app.modules.quality_concept.stage_tests import StageTestService
+
         await self.refresh_ready(project_id)
         row = await self._progress(project_id, progress_id)
+        tests = StageTestService(self)
+        await tests.assert_sat(row)
+        if not report_revision and (await tests.latest(row.id)) is not None:
+            raise conflict("test_report_revision_required")
         was_released = row.state in ("released", "stale")
         row.state = _transition("stage", row.state, "open_test")
         if was_released:
@@ -1511,15 +1522,25 @@ class QualityConceptService:
             row.hold_gate_id = row.released_at = row.released_by = None
         await self._flush_versioned()
         if was_released:
-            await self._stale_dependants(project_id, row.system_id)
+            await self._stale_dependants(project_id, row)
         await self._audit(project_id, actor, "stage_progress", row.id, "open_test")
         return row
 
-    async def _stale_dependants(self, project_id: uuid.UUID, system_id: uuid.UUID) -> None:
-        """Rule 12: released rows that depend on a system now back in testing go stale."""
+    async def _stale_dependants(self, project_id: uuid.UUID, restarted: StageProgress) -> None:
+        """Released dependants go stale when a prerequisite goes back into testing."""
+        from app.modules.quality_concept.stage_tests import test_phase
+
         rows = await self.repo.list(StageProgress, project_id)
         deps = {str(r.id): frozenset(r.depends_on_system_ids or []) for r in rows}
-        stale = set(ev.stale_dependants(str(system_id), deps, [str(r.id) for r in rows if r.state == "released"]))
+        stale = set(
+            ev.stale_dependants(str(restarted.system_id), deps, [str(r.id) for r in rows if r.state == "released"])
+        )
+        if test_phase(restarted.stage_code) == "sat":
+            stale.update(
+                str(r.id)
+                for r in rows
+                if r.system_id == restarted.system_id and r.state == "released" and test_phase(r.stage_code) == "sit"
+            )
         for r in rows:
             if str(r.id) in stale:
                 r.state = _transition("stage", r.state, "go_stale", mirror=True)
@@ -1539,6 +1560,11 @@ class QualityConceptService:
         stage = next(
             (s for s in await self.repo.list(CommissioningStageDef, project_id) if s.code == row.stage_code), None
         )
+        if stage is not None:
+            from app.modules.quality_concept.stage_tests import StageTestService
+
+            if await StageTestService(self).approval_required(row, stage):
+                return "test_report_approval_required"
         required = set(stage.evidence_types or []) if stage else set()
         if not required:
             return None
@@ -1552,44 +1578,91 @@ class QualityConceptService:
         return "stage_evidence_missing"
 
     async def record_result(
-        self, project_id: uuid.UUID, progress_id: uuid.UUID, data: Any, actor: uuid.UUID
+        self,
+        project_id: uuid.UUID,
+        progress_id: uuid.UUID,
+        data: Any,
+        actor: uuid.UUID,
+        *,
+        report_approval: bool = False,
     ) -> StageProgress:
         from app.modules.commissioning.models import CxIssue
+        from app.modules.quality_concept.stage_tests import StageTestService, test_phase
 
         row = await self._progress(project_id, progress_id)
+        tests = StageTestService(self)
+        stage = await tests.stage(row)
+        if report_approval:
+            await tests.require_release(row, stage)
+        elif await tests.approval_required(row, stage):
+            raise conflict("test_report_approval_required")
         if data.result == "pass":
-            _refuse(await self.pass_refusal(project_id, row))
+            await tests.assert_sat(row)
+            if not report_approval:
+                _refuse(await self.pass_refusal(project_id, row))
             row.state = _transition("stage", row.state, "pass")
         else:
             row.state = _transition("stage", row.state, "fail")
             # A gate asked for the passed result signs nothing once that result failed.
             row.hold_gate_id = None
-            issue = CxIssue(
-                system_id=row.system_id,
-                description=data.note or _text("stage_test_failed", stage=row.stage_code),
-                severity=data.severity,
-                status="open",
-                raised_by=str(actor),
-                metadata_={"quality_concept_stage": row.stage_code, "stage_progress_id": str(row.id)},
-            )
-            self.session.add(issue)
-            await self.session.flush()
+            issue = await self.session.get(CxIssue, row.last_issue_id) if row.last_issue_id else None
+            phase = test_phase(row.stage_code)
+            if (
+                phase is None
+                or issue is None
+                or issue.status != "open"
+                or issue.severity != data.severity
+                or issue.ncr_id is None
+            ):
+                issue = CxIssue(
+                    system_id=row.system_id,
+                    description=data.note or _text("stage_test_failed", stage=row.stage_code),
+                    severity=data.severity,
+                    status="open",
+                    raised_by=str(actor),
+                    metadata_={"quality_concept_stage": row.stage_code, "stage_progress_id": str(row.id)},
+                    ncr_id=await self.register_stage_failure(row, data.severity, data.note, actor) if phase else None,
+                )
+                self.session.add(issue)
+                await self.session.flush()
             row.last_issue_id = issue.id
             row.state = _transition("stage", row.state, "open_test")
         await self.session.flush()
         await self._audit(project_id, actor, "stage_progress", row.id, f"result_{data.result}")
         return row
 
+    async def register_stage_failure(self, row: StageProgress, severity: str, note: str, actor: uuid.UUID) -> uuid.UUID:
+        """Record the NCR through the native register in the report transaction."""
+        from app.modules.ncr.schemas import NCRCreate
+        from app.modules.ncr.service import NCRService
+
+        title = _text("stage_test_failed", stage=row.stage_code)
+        ncr = await NCRService(self.session).create_ncr(
+            NCRCreate(
+                project_id=row.project_id,
+                title=title,
+                description=note or title,
+                severity={"low": "observation", "medium": "minor", "high": "major", "critical": "critical"}[severity],
+                ncr_type="workmanship",
+            ),
+            str(actor),
+        )
+        return ncr.id
+
     async def request_release(self, project_id: uuid.UUID, progress_id: uuid.UUID, actor: uuid.UUID) -> Any:
         """Rule 10: create the construction_control hold gate that alone can release this stage."""
         from app.modules.construction_control.gating_service import GatingService
         from app.modules.construction_control.models import HoldGate
         from app.modules.construction_control.schemas import HoldGateCreate
+        from app.modules.quality_concept.stage_tests import StageTestService
 
         row = await self._progress(project_id, progress_id)
         held = await self.session.get(HoldGate, row.hold_gate_id) if row.hold_gate_id is not None else None
         _refuse(caps.release_request_refusal(row.state, held.status if held is not None else None))
         stage = next(s for s in await self.repo.list(CommissioningStageDef, project_id) if s.code == row.stage_code)
+        tests = StageTestService(self)
+        await tests.require_release(row, stage)
+        await tests.assert_sat(row)
         system = await self._require_system(project_id, row.system_id)
         gate = await GatingService(self.session).create_gate(
             HoldGateCreate(
@@ -1611,6 +1684,7 @@ class QualityConceptService:
         """Mirror of ``cc.gate.released`` for ``attached_kind=cx_stage`` (rule 10). Idempotent."""
         from app.modules.construction_control.gating_service import party_role_satisfies
         from app.modules.construction_control.models import HoldGate
+        from app.modules.quality_concept.stage_tests import StageTestService
 
         gate = await self.session.get(HoldGate, gate_id)
         if gate is None or gate.attached_kind != "cx_stage" or gate.status != "released":
@@ -1627,6 +1701,10 @@ class QualityConceptService:
             return False
         if stage.release_user_ids and gate.released_by not in stage.release_user_ids:
             return False
+        tests = StageTestService(self)
+        if not await tests.sat_released(row):
+            return False
+        await tests.require_release(row, stage)
         row.state = _transition("stage", row.state, "release", mirror=True)
         row.released_at = _now()
         row.released_by = uuid.UUID(gate.released_by) if gate.released_by else None
@@ -1668,6 +1746,8 @@ class QualityConceptService:
 
     async def final_stage_blockers(self, project_id: uuid.UUID, system_id: uuid.UUID) -> list[str]:
         """Rule 11: the final applicable stage of the system must be released."""
+        from app.modules.quality_concept.stage_tests import StageTestService
+
         concept = await self.repo.concept(project_id)
         if concept is None:
             return []
@@ -1686,7 +1766,7 @@ class QualityConceptService:
             return []
         last = final[0]
         row = rows.get(last.code)
-        if row is None or row.state != "released":
+        if row is None or row.state != "released" or not await StageTestService(self).sat_released(row):
             return [_text("final_stage_not_released", stage=last.code)]
         return []
 
@@ -1867,6 +1947,9 @@ class QualityConceptService:
         if unit is None:
             raise not_found("not_found")
         target = _transition("acceptance", unit.state, "request")
+        from app.modules.construction_control.critical_defects import require_critical_clear
+
+        await require_critical_clear(self.session, project_id)
         concept = await self.require_concept(project_id)
         regime = (await self.catalogue_for(concept)).regime(unit.regime_code)
         if regime is None:
@@ -1897,6 +1980,9 @@ class QualityConceptService:
             raise not_found("not_found")
         target = _transition("acceptance", unit.state, action)
         if action == "confirm_deemed":
+            from app.modules.construction_control.critical_defects import require_critical_clear
+
+            await require_critical_clear(self.session, project_id)
             due = [d for d in await self.deemed_dates(project_id, unit) if d.deemed_on and d.deemed_on <= _now().date()]
             if not due:
                 raise conflict("deemed_acceptance_not_due")

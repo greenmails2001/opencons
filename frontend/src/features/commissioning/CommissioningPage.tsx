@@ -104,6 +104,12 @@ const SYSTEM_TYPES: CxSystemType[] = [
   'controls',
   'elevator',
   'security',
+  'camera_anpr',
+  'wim_sensor',
+  'plc_cabinet',
+  'fiber_link',
+  'rf_system',
+  'earthing',
   'other',
 ];
 
@@ -116,6 +122,12 @@ const TYPE_LABELS: Record<CxSystemType, string> = {
   controls: 'Controls / BMS',
   elevator: 'Elevator',
   security: 'Security',
+  camera_anpr: 'ANPR camera',
+  wim_sensor: 'WIM sensor',
+  plc_cabinet: 'PLC cabinet',
+  fiber_link: 'Fiber-optic link',
+  rf_system: 'RF system',
+  earthing: 'Earthing',
   other: 'Other',
 };
 

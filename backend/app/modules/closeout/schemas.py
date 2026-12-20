@@ -212,6 +212,7 @@ class DossierConfig(BaseModel):
     require_commissioning_complete: bool | None = None
     require_signed_acceptance: bool | None = None
     require_verified_evidence: bool | None = None
+    strict_release: bool | None = None
     share_expires_in_days: int | None = Field(default=None, ge=1, le=365)
 
 

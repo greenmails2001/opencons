@@ -125,6 +125,16 @@ async def test_request_is_refused_on_errors_unless_incomplete_is_allowed(session
     assert dossier.status == "queued" and dossier.check_status == "errors"
 
 
+async def test_strict_release_refuses_manager_override(session, project_id):
+    package = await CloseoutService(session).create_package(project_id, "infrastructure")
+    service = DossierService(session)
+    await service.set_config(package, {"strict_release": True})
+    with pytest.raises(HTTPException) as exc:
+        await service.request(package, scope=PROJECT_SCOPE, deliveries=[], allow_incomplete=True, requested_by=None)
+    assert exc.value.status_code == 409
+    assert exc.value.detail["check_status"] == "errors"
+
+
 async def test_complete_package_passes_and_builds_an_indexed_archive(session, project_id):
     package, _doc = await _complete_package(session, project_id)
     await _punch(session, project_id, status="verified")
@@ -196,6 +206,7 @@ async def test_scope_reads_the_punch_items_own_area_and_asset_columns(session, p
 async def test_download_webhook_delivery_and_resend_are_logged(session, project_id, monkeypatch):
     package, _doc = await _complete_package(session, project_id)
     service = DossierService(session)
+    await service.set_config(package, {"strict_release": True})
     user = str(uuid.uuid4())
     dossier = await service.request(
         package, scope=PROJECT_SCOPE, deliveries=[], allow_incomplete=False, requested_by=user

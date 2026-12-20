@@ -66,6 +66,7 @@ import logging
 import uuid
 from datetime import datetime
 from decimal import Decimal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -106,6 +107,7 @@ from app.modules.equipment.schemas import (
     InspectionCreate,
     InspectionResponse,
     InspectionUpdate,
+    ITSCalibrationStatus,
     MaintenanceDueItem,
     MaintenanceDueListResponse,
     MaintenanceScheduleCreate,
@@ -200,6 +202,8 @@ async def list_equipment(
     status_filter: str | None = Query(default=None, alias="status"),
     type_filter: str | None = Query(default=None, alias="type"),
     ownership: str | None = Query(default=None),
+    search: Annotated[str, Query(max_length=255)] = "",
+    calibration_status: ITSCalibrationStatus | None = None,
     service: EquipmentService = Depends(_get_service),
 ) -> EquipmentFleetListResponse:
     """A page of the fleet register, and how big the fleet is.
@@ -216,6 +220,8 @@ async def list_equipment(
         status=status_filter,
         type_code=type_filter,
         ownership=ownership,
+        search=search.strip(),
+        calibration_status=calibration_status,
     )
     return EquipmentFleetListResponse(
         items=[EquipmentResponse.model_validate(i) for i in items],

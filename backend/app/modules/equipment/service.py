@@ -22,16 +22,20 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit_log import log_activity
 from app.core.events import event_bus
 from app.modules.equipment.models import (
+    ITS_MAC_UNIQUE,
     DamageReport,
     Equipment,
     EquipmentRental,
     EquipmentType,
     FuelLog,
     Inspection,
+    ITSEquipment,
     MaintenanceSchedule,
     MaintenanceWorkOrder,
     PartsLog,
@@ -340,10 +344,19 @@ class EquipmentService:
             )
         values = data.model_dump()
         certificates = values.pop("required_certificates", None)
+        its_values = values.pop("its")
         if certificates:
             values["metadata_"] = {REQUIRED_CERTIFICATES_KEY: certificates}
         entity = Equipment(**values)
-        await self.equipment_repo.create(entity)
+        entity.its = ITSEquipment(**its_values) if its_values is not None else None
+        try:
+            async with self.session.begin_nested():
+                await self.equipment_repo.create(entity)
+        except IntegrityError as exc:
+            self._check_its_conflict(exc)
+            raise
+        if entity.its is not None:
+            await self._audit_its_change(entity, "created")
         logger.info("Equipment created: %s (%s)", entity.code, entity.name)
         return entity
 
@@ -361,10 +374,16 @@ class EquipmentService:
         equipment_id: uuid.UUID,
         data: EquipmentUpdate,
     ) -> Equipment:
-        equipment = await self.get_equipment(equipment_id)
         fields = data.model_dump(exclude_unset=True)
+        # Serialize profile replacement/removal on the equipment row even
+        # when both callers are creating a previously absent profile.
+        equipment = await self.equipment_repo.get_for_update(equipment_id) if "its" in fields else None
+        if equipment is None:
+            equipment = await self.get_equipment(equipment_id)
         if not fields:
             return equipment
+        its_changed = "its" in fields
+        had_its = its_changed and equipment.its is not None
         if "required_certificates" in fields:
             certificates = fields.pop("required_certificates") or []
             meta = dict(equipment.metadata_ or {})
@@ -373,12 +392,57 @@ class EquipmentService:
             else:
                 meta.pop(REQUIRED_CERTIFICATES_KEY, None)
             fields["metadata_"] = meta
-        await self.equipment_repo.update_fields(equipment_id, **fields)
+        try:
+            async with self.session.begin_nested():
+                if "its" in fields:
+                    its_values = fields.pop("its")
+                    if its_values is None:
+                        equipment.its = None
+                    elif equipment.its is None:
+                        equipment.its = ITSEquipment(**its_values)
+                    else:
+                        for key, value in its_values.items():
+                            setattr(equipment.its, key, value)
+                if fields:
+                    await self.equipment_repo.update_fields(equipment_id, **fields)
+                await self.session.flush()
+        except IntegrityError as exc:
+            self._check_its_conflict(exc)
+            raise
+        if its_changed and (had_its or equipment.its is not None):
+            action = "updated" if had_its and equipment.its else "created" if equipment.its else "deleted"
+            await self._audit_its_change(equipment, action)
         await self.session.refresh(equipment)
         return equipment
 
+    @staticmethod
+    def _check_its_conflict(exc: IntegrityError) -> None:
+        original = exc.orig
+        database_error = getattr(original, "__cause__", None) or original
+        constraint = getattr(database_error, "constraint_name", None) or getattr(
+            getattr(database_error, "diag", None), "constraint_name", None
+        )
+        if constraint == ITS_MAC_UNIQUE:
+            logger.warning("Rejected ITS equipment write because the MAC address is already assigned")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "equipment.its.mac_conflict", "message": "This MAC address belongs to another asset"},
+            ) from exc
+
+    async def _audit_its_change(self, equipment: Equipment, action: str) -> None:
+        await log_activity(
+            self.session,
+            actor_id=None,
+            module="equipment",
+            entity_type="its_equipment",
+            entity_id=equipment.id,
+            action=action,
+        )
+
     async def delete_equipment(self, equipment_id: uuid.UUID) -> None:
-        await self.get_equipment(equipment_id)
+        equipment = await self.get_equipment(equipment_id)
+        if equipment.its is not None:
+            await self._audit_its_change(equipment, "deleted")
         await self.equipment_repo.delete(equipment_id)
 
     # ── Telemetry ────────────────────────────────────────────────────────

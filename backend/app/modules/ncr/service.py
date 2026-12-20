@@ -189,6 +189,8 @@ class NCRService:
         user_id: str | None = None,
     ) -> NCR:
         """Create a new NCR with auto-generated number."""
+        if data.severity == "critical" and data.status in ("closed", "void"):
+            raise HTTPException(status_code=409, detail="A critical NCR must go through independent verification.")
         change_order_id = data.change_order_id or None
         if change_order_id:
             change_order_id = await self._check_change_order(data.project_id, change_order_id)
@@ -379,9 +381,12 @@ class NCRService:
         if "metadata" in fields:
             incoming_meta = fields.pop("metadata")
             if isinstance(incoming_meta, dict):
+                incoming_meta = {key: value for key, value in incoming_meta.items() if key != "verification_requested_by"}
+            if isinstance(incoming_meta, dict):
                 fields["metadata_"] = merge_metadata(getattr(ncr, "metadata_", None), incoming_meta)
             else:
-                fields["metadata_"] = incoming_meta
+                requested_by = (ncr.metadata_ or {}).get("verification_requested_by")
+                fields["metadata_"] = {"verification_requested_by": requested_by} if requested_by else {}
 
         # A position needs both halves. ``NCRUpdate`` deliberately does not
         # enforce this on its own - a PATCH carrying only a longitude is a
@@ -399,6 +404,10 @@ class NCRService:
         # Validate status transition if status is being changed
         new_status = fields.get("status")
         prior_status = ncr.status
+        if ncr.severity == "critical" and (new_status == "void" or fields.get("severity", "critical") != "critical"):
+            raise HTTPException(status_code=409, detail="A critical NCR must be verified and closed.")
+        if new_status == "closed" and fields.get("severity", ncr.severity) == "critical":
+            await self._require_independent_verifier(ncr, user_id)
         if new_status is not None and new_status != ncr.status:
             allowed = _NCR_STATUS_TRANSITIONS.get(ncr.status, set())
             if new_status not in allowed:
@@ -417,6 +426,9 @@ class NCRService:
         if new_status == "closed" and user_id and not ncr.verified_by:
             fields["verified_by"] = user_id
             fields["verified_at"] = datetime.now(UTC)
+        if new_status == "verification" and user_id:
+            metadata = dict(fields.get("metadata_", ncr.metadata_) or {})
+            fields["metadata_"] = {**metadata, "verification_requested_by": user_id}
 
         prior = self._state_of(ncr)
         state = {**prior, **{k: v for k, v in fields.items() if k in prior}}
@@ -426,6 +438,8 @@ class NCRService:
 
         await self.repo.update_fields(ncr_id, **fields)
         await self.session.refresh(ncr)
+        if new_status == "closed" and user_id:
+            await self._close_linked_stage_issue(ncr, user_id)
 
         # FSM audit row when status changed
         if new_status is not None and new_status != prior_status:
@@ -452,6 +466,8 @@ class NCRService:
 
     async def delete_ncr(self, ncr_id: uuid.UUID) -> None:
         ncr = await self.get_ncr(ncr_id)
+        if ncr.severity == "critical":
+            raise HTTPException(status_code=409, detail="A critical NCR must be verified and closed.")
         # A closed NCR is the verified record update_ncr freezes, and a void
         # one is how an NCR raised in error leaves the register. Change orders
         # and MoC entries reference both by id, so they are kept.
@@ -472,6 +488,8 @@ class NCRService:
         module (or any subscriber) can create a corresponding variation order.
         """
         ncr = await self.get_ncr(ncr_id)
+        if ncr.severity == "critical":
+            await self._require_independent_verifier(ncr, verified_by)
         if ncr.status == "closed":
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -509,6 +527,8 @@ class NCRService:
             closing.update(verified_by=verified_by, verified_at=datetime.now(UTC))
         await self.repo.update_fields(ncr_id, **closing)
         await self.session.refresh(ncr)
+        if verifier:
+            await self._close_linked_stage_issue(ncr, verifier)
 
         try:
             from app.core.audit_log import log_activity
@@ -549,3 +569,38 @@ class NCRService:
             )
 
         return ncr
+
+    async def _close_linked_stage_issue(self, ncr: NCR, verifier: str) -> None:
+        from sqlalchemy import update
+
+        from app.modules.commissioning.models import CxIssue
+
+        await self.session.execute(
+            update(CxIssue)
+            .where(CxIssue.ncr_id == ncr.id, CxIssue.status != "closed")
+            .values(
+                status="closed",
+                closed_by=verifier,
+                closed_at=datetime.now(UTC).isoformat(),
+                resolution=ncr.corrective_action,
+            )
+        )
+
+    async def _require_independent_verifier(self, ncr: NCR, verifier: str | None) -> None:
+        from sqlalchemy import select
+
+        from app.modules.quality_concept.models import CommissioningStageDef, StageProgress, StageTestReport
+
+        submitter = (ncr.metadata_ or {}).get("verification_requested_by")
+        if not verifier or verifier in (ncr.created_by, submitter):
+            raise HTTPException(status_code=403, detail="A different QA verifier must close this critical NCR.")
+        stmt = (
+            select(CommissioningStageDef.release_user_ids)
+            .join(StageProgress, StageProgress.project_id == CommissioningStageDef.project_id)
+            .where(StageProgress.stage_code == CommissioningStageDef.code)
+            .join(StageTestReport, StageTestReport.stage_progress_id == StageProgress.id)
+            .where(StageTestReport.ncr_id == ncr.id)
+        )
+        assigned = (await self.session.execute(stmt)).one_or_none()
+        if assigned is not None and verifier not in (assigned[0] or []):
+            raise HTTPException(status_code=403, detail="Only QA assigned to the test stage can verify this NCR.")

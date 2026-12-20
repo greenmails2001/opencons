@@ -114,6 +114,45 @@ describe('ActivityGrid', () => {
     expect(screen.getByTestId('grid-row-a2')).toBeInTheDocument();
   });
 
+  it('updates a WBS measurement method and records a 0-100 completion date', async () => {
+    useAuthStore.setState({ userRole: 'editor' });
+    renderGrid({ activities: [A, { ...B, evm_method: 'zero_hundred' }] });
+    const firstRow = within(screen.getByTestId('grid-row-a1'));
+    const method = firstRow.getByRole('combobox', { name: 'EVM method' });
+    expect(method).toHaveValue('linear');
+    fireEvent.change(method, { target: { value: 'milestone' } });
+    await waitFor(() => expect(scheduleApi.updateActivity).toHaveBeenCalledWith('a1', { evm_method: 'milestone' }));
+
+    const secondRow = within(screen.getByTestId('grid-row-a2'));
+    const completion = secondRow.getByLabelText('Completed on');
+    fireEvent.change(completion, { target: { value: '2024-01-15' } });
+    fireEvent.blur(completion);
+    await waitFor(() =>
+      expect(scheduleApi.updateActivity).toHaveBeenCalledWith('a2', { evm_completed_on: '2024-01-15' }),
+    );
+  });
+
+  it('filters by metres and saves station coordinates together', async () => {
+    useAuthStore.setState({ userRole: 'editor' });
+    renderGrid({ activities: [{ ...A, station_chainage_m: '1250.000' }, B] });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Filter Chainage (m)' }), {
+      target: { value: '1250' },
+    });
+    expect(screen.queryByTestId('grid-row-a2')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Location Foundation' }));
+    const editor = within(screen.getByRole('dialog'));
+    fireEvent.change(editor.getByLabelText('Latitude'), { target: { value: '10.7876' } });
+    fireEvent.change(editor.getByLabelText('Longitude'), { target: { value: '106.7009' } });
+    fireEvent.click(editor.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(scheduleApi.updateActivity).toHaveBeenCalledWith('a1', {
+        station_chainage_m: '1250.000',
+        latitude: '10.7876',
+        longitude: '106.7009',
+      }),
+    );
+  });
+
   it('commits a name edit as just the name', async () => {
     renderGrid();
     const input = screen.getByTestId('grid-name-a1');

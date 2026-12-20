@@ -4872,6 +4872,9 @@ def create_app() -> FastAPI:
 
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
+                from app.modules.quality_concept.test_report_ddl import install_test_report_guards
+
+                await conn.run_sync(install_test_report_guards)
             logger.info("PostgreSQL tables created/verified")
 
             # Keys from an existing table to one create_all has just built. The

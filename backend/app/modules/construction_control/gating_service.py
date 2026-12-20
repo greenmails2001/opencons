@@ -229,6 +229,24 @@ class GatingService:
                     f"Party role '{data.party_role}' cannot release a gate that requires '{gate.required_party_role}'"
                 ),
             )
+        if gate.attached_kind == "cx_stage":
+            from app.modules.quality_concept.errors import QualityConceptError
+            from app.modules.quality_concept.service import QualityConceptService
+            from app.modules.quality_concept.stage_tests import StageTestService
+
+            tests = StageTestService(QualityConceptService(self.session))
+            try:
+                progress_id = uuid.UUID(gate.attached_id or "")
+                progress = await tests.quality._progress(gate.project_id, progress_id)
+                stage = await tests.stage(progress)
+                if progress.hold_gate_id != gate.id or progress.state != "passed":
+                    raise HTTPException(status_code=409, detail="This hold point has no current passing stage result.")
+                await tests.require_release(progress, stage)
+                await tests.assert_sat(progress)
+                if stage.release_user_ids and user_id not in stage.release_user_ids:
+                    raise HTTPException(status_code=403, detail="An assigned QA user must release this hold point.")
+            except (ValueError, QualityConceptError) as exc:
+                raise HTTPException(status_code=409, detail="The required commissioning stage is not ready.") from exc
         # If a satisfying inspection is named, it must have passed before the gate releases.
         if gate.inspection_id:
             try:

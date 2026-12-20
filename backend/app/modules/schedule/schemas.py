@@ -18,7 +18,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_valid
 
 from app.core.cpm import canonical_exception_dates, check_work_days_in_range
 from app.core.decimal_types import Decimal18_4, Decimal20_4, FiniteDecimal
+from app.core.station_location import StationLocationFields
 from app.modules.schedule.constraints import normalize_constraint
+from app.modules.schedule.evm_math import EvmMethod
 
 
 def _check_calendar_metadata(metadata: Any) -> None:
@@ -249,7 +251,7 @@ class ActivityResource(BaseModel):
     allocation_pct: float = Field(default=100.0, ge=0.0, le=1000.0, allow_inf_nan=False)
 
 
-class ActivityCreate(BaseModel):
+class ActivityCreate(StationLocationFields):
     """Create a new activity.
 
     v3 §10 - ``cost_planned`` / ``cost_actual`` are money;
@@ -275,6 +277,8 @@ class ActivityCreate(BaseModel):
         pattern=r"^(not_started|in_progress|completed|delayed)$",
     )
     activity_type: str = Field(default="task", pattern=r"^(task|milestone|summary)$")
+    evm_method: EvmMethod = "linear"
+    evm_completed_on: date | None = None
     dependencies: list[ActivityDependency] = Field(default_factory=list, max_length=1000)
     resources: list[ActivityResource] = Field(default_factory=list, max_length=1000)
     boq_position_ids: list[UUID] = Field(default_factory=list, max_length=10_000)
@@ -331,6 +335,8 @@ class ActivityCreate(BaseModel):
     @model_validator(mode="after")
     def _check_dates(self) -> "ActivityCreate":
         _validate_date_range(self.start_date, self.end_date)
+        if self.evm_completed_on is not None and self.evm_method != "zero_hundred":
+            raise ValueError("EVM completion date requires the 0-100 measurement method")
         return self
 
 
@@ -361,7 +367,7 @@ class ActivityMove(BaseModel):
         return self
 
 
-class ActivityUpdate(BaseModel):
+class ActivityUpdate(StationLocationFields):
     """Partial update for an activity.
 
     The cost and unit fields write the raw columns, the way ``progress_pct``
@@ -385,6 +391,8 @@ class ActivityUpdate(BaseModel):
         pattern=r"^(not_started|in_progress|completed|delayed)$",
     )
     activity_type: str | None = Field(default=None, pattern=r"^(task|milestone|summary)$")
+    evm_method: EvmMethod | None = None
+    evm_completed_on: date | None = None
     # Strict bool with a None default: an omitted field stays out of the
     # update, and an explicit null is a 422 rather than a NOT NULL error.
     client_visible: bool = Field(default=None)  # type: ignore[assignment]
@@ -443,7 +451,7 @@ class ActivityUpdate(BaseModel):
         return self
 
 
-class ActivityResponse(BaseModel):
+class ActivityResponse(StationLocationFields):
     """Activity returned from the API.
 
     v3 §10 - ``cost_planned`` / ``cost_actual`` are money;
@@ -464,6 +472,8 @@ class ActivityResponse(BaseModel):
     progress_pct: float
     status: str
     activity_type: str
+    evm_method: EvmMethod = "linear"
+    evm_completed_on: date | None = None
     dependencies: list[dict[str, Any]]
     resources: list[dict[str, Any]]
     boq_position_ids: list[str]
@@ -698,7 +708,7 @@ class ScheduleWithActivities(ScheduleResponse):
     activities: list[ActivityResponse] = Field(default_factory=list)
 
 
-class GanttActivity(BaseModel):
+class GanttActivity(StationLocationFields):
     """Single activity formatted for Gantt chart rendering."""
 
     id: UUID
@@ -713,6 +723,8 @@ class GanttActivity(BaseModel):
     boq_position_ids: list[str]
     wbs_code: str
     activity_type: str
+    evm_method: EvmMethod = "linear"
+    evm_completed_on: date | None = None
     status: str
     # Per-activity work calendar (schedule_advanced Calendar), so the grid's
     # calendar picker can show and clear the current assignment. None -> the

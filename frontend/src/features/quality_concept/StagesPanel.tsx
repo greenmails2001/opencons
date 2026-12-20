@@ -38,7 +38,9 @@ import {
   type ReleaseRequestResult,
   type StageDef,
   type StageProgress,
+  type TestCriterion,
 } from './api';
+import { StageTestReportsPanel } from './StageTestReportsPanel';
 import { EvidenceLinks } from './EvidenceLinks';
 import { ExportButtons } from './ExportButtons';
 import { useQcWrite, useStageMatrix } from './hooks';
@@ -381,6 +383,7 @@ export function StagesPanel(props: PanelProps) {
               </Link>
             </p>
           )}
+          <StageTestReportsPanel projectId={projectId} progressId={current.id} />
           <div className="mt-3 flex flex-wrap gap-2">
             {(STAGE_ACTIONS[current.computed_state] ?? []).map((action) => (
               <Button
@@ -450,6 +453,17 @@ function StageDialog({
   const [owner, setOwner] = useState(stage?.owner_user_id ?? '');
   const [ownerName, setOwnerName] = useState(personName(stage?.owner_user_id) ?? '');
   const [party, setParty] = useState(stage?.release_party_role ?? 'qa');
+  const [qa, setQa] = useState(stage?.release_user_ids ?? []);
+  const [measurementText, setMeasurementText] = useState(JSON.stringify(stage?.measurement_schemas ?? {}, null, 2));
+  let measurementSchemas: Record<string, TestCriterion[]> | null = null;
+  try {
+    const parsed = JSON.parse(measurementText) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      measurementSchemas = parsed as Record<string, TestCriterion[]>;
+    }
+  } catch {
+    // Keep the form open so the user can correct the JSON.
+  }
   const orderNo = /^\d+$/.test(order.trim()) ? Number(order.trim()) : null;
   const problem =
     !stage && !/^[a-z0-9][a-z0-9_]*$/.test(code.trim())
@@ -458,7 +472,9 @@ function StageDialog({
         })
       : orderNo === null
         ? t('qualityConcept.stages.problem_order', { defaultValue: 'Enter the position as a whole number' })
-        : null;
+        : measurementSchemas === null
+          ? t('qualityConcept.its.invalid_configuration')
+          : null;
 
   return (
     <FormDialog
@@ -483,6 +499,8 @@ function StageDialog({
                   name_override: name.trim(),
                   owner_user_id: owner || null,
                   release_party_role: party,
+                  release_user_ids: qa,
+                  measurement_schemas: measurementSchemas ?? {},
                 })
               : addStage(projectId, {
                   code: code.trim(),
@@ -490,6 +508,7 @@ function StageDialog({
                   name_override: name.trim(),
                   owner_user_id: owner || null,
                   release_party_role: party,
+                  measurement_schemas: measurementSchemas ?? {},
                 }),
           onClose,
         )
@@ -524,6 +543,28 @@ function StageDialog({
         <Field required label={t('qualityConcept.stages.release_party', { defaultValue: 'Who releases it' })}>
           <VocabSelect map={PARTY_ROLE} codes={PARTIES} value={party} onChange={setParty} testId="stage-party" />
         </Field>
+        {stage && (
+          <Field label={t('qualityConcept.its.independent_qa')}>
+            <ul className="mb-1 flex flex-wrap gap-2">
+              {qa.map((id) => (
+                <li key={id}>
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setQa(qa.filter((other) => other !== id))}>
+                    {t('qualityConcept.its.remove_qa', { name: personName(id) || id })}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            <ProjectPeopleSelect projectId={projectId} value="" onChange={(id) => {
+              if (id && !qa.includes(id)) setQa([...qa, id]);
+            }} />
+          </Field>
+        )}
+        <div className="md:col-span-2">
+          <Field label={t('qualityConcept.its.measurement_templates')} hint={t('qualityConcept.its.measurement_templates_hint')}>
+            <textarea className="oe-textarea font-mono text-sm" spellCheck={false} rows={5}
+              value={measurementText} onChange={(event) => setMeasurementText(event.target.value)} />
+          </Field>
+        </div>
       </div>
     </FormDialog>
   );

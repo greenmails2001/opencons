@@ -9,6 +9,8 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 
+from app.core.decimal_types import Decimal10_7, Decimal12_3
+from app.core.station_location import StationLocationFields
 from app.dependencies import CurrentUserPayload, RequirePermission, SessionDep
 from app.modules.geo_hub import survey_service
 from app.modules.geo_hub.schemas import (
@@ -48,12 +50,18 @@ async def upload_orthophoto(
     captured_on: date = Form(...),
     platform: Literal["drone", "aircraft", "ground", "other"] = Form(default="drone"),
     name: str | None = Form(default=None),
+    station_chainage_m: Decimal12_3 | None = Form(default=None, ge=0),
+    latitude: Decimal10_7 | None = Form(default=None, ge=-90, le=90),
+    longitude: Decimal10_7 | None = Form(default=None, ge=-180, le=180),
     file: UploadFile = File(...),
     service: SurveyService = Depends(_svc),
     payload: CurrentUserPayload = None,  # type: ignore[assignment]
     _perm: None = Depends(RequirePermission("geo_hub.create")),
 ) -> SurveyCaptureResponse:
     """Upload a GeoTIFF orthophoto; the header is read for CRS, footprint and GSD."""
+    if (latitude is None) != (longitude is None):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Supply latitude and longitude together")
+    location = StationLocationFields(station_chainage_m=station_chainage_m, latitude=latitude, longitude=longitude)
     content = await _read_capped(file)
     return await service.create_orthophoto(
         project_id,
@@ -63,6 +71,7 @@ async def upload_orthophoto(
         platform=platform,
         name=name,
         payload=payload,
+        location=location,
     )
 
 
@@ -82,11 +91,14 @@ async def list_surveys(
     project_id: uuid.UUID = Query(...),
     offset: int = Query(0, ge=0),
     limit: int = Query(200, ge=1, le=500),
+    station_chainage_m: Decimal12_3 | None = Query(None, ge=0),
     service: SurveyService = Depends(_svc),
     payload: CurrentUserPayload = None,  # type: ignore[assignment]
     _perm: None = Depends(RequirePermission("geo_hub.read")),
 ) -> SurveyCaptureListResponse:
-    return await service.list_captures(project_id, payload, offset=offset, limit=limit)
+    return await service.list_captures(
+        project_id, payload, offset=offset, limit=limit, station_chainage_m=station_chainage_m
+    )
 
 
 @survey_router.get("/{survey_id}", response_model=SurveyCaptureResponse)

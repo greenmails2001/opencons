@@ -507,7 +507,39 @@ export interface StageDef extends Capable {
   evidence_types: string[];
   applies_to: Record<string, unknown>;
   catalogue_code: string;
+  measurement_schemas?: Record<string, TestCriterion[]>;
 }
+
+export interface TestCriterion {
+  key: string;
+  label: string;
+  unit: string;
+  operator: 'lt' | 'lte' | 'gt' | 'gte' | 'eq';
+  limit: string;
+}
+
+export interface StageTestReport {
+  id: string;
+  revision_no: number;
+  state: 'draft' | 'submitted' | 'reviewed' | 'approved' | 'superseded';
+  verdict: 'passed' | 'failed' | null;
+  criteria: TestCriterion[];
+  measurements: Record<string, string>;
+  ncr_id: string | null;
+}
+
+export interface StageTestReports {
+  equipment_type: string;
+  criteria: TestCriterion[];
+  items: StageTestReport[];
+  can_draft: boolean;
+  can_submit: boolean;
+  can_review: boolean;
+  can_approve: boolean;
+  can_revise: boolean;
+}
+
+export type StageTestAction = 'submit' | 'review' | 'approve' | 'revise';
 
 export interface StageDefInput {
   code: string;
@@ -515,6 +547,7 @@ export interface StageDefInput {
   name_override?: string;
   owner_user_id?: string | null;
   release_party_role: string;
+  measurement_schemas?: Record<string, TestCriterion[]>;
 }
 
 export interface StageDefPatch {
@@ -522,6 +555,8 @@ export interface StageDefPatch {
   name_override?: string;
   owner_user_id?: string | null;
   release_party_role?: string;
+  release_user_ids?: string[];
+  measurement_schemas?: Record<string, TestCriterion[]>;
 }
 
 export interface PreconditionResult {
@@ -1022,6 +1057,18 @@ export const patchStage = (projectId: string, id: string, body: StageDefPatch) =
 export const deleteStage = (projectId: string, id: string) => apiDelete(`/v1/quality-concept/projects/${projectId}/stages/${id}`);
 
 export const getStageMatrix = (projectId: string) => apiGet<StageMatrix>(`/v1/quality-concept/projects/${projectId}/stage-progress`);
+
+const testReportsUrl = (projectId: string, id: string) =>
+  `/v1/quality-concept/projects/${projectId}/stage-progress/${id}/test-reports`;
+
+export const getStageTestReports = (projectId: string, id: string) =>
+  apiGet<StageTestReports>(testReportsUrl(projectId, id));
+
+export const saveStageTestReport = (projectId: string, id: string, measurements: Record<string, string>) =>
+  apiPut<StageTestReport>(testReportsUrl(projectId, id), { measurements });
+
+export const actOnStageTestReport = (projectId: string, id: string, action: StageTestAction, severity: string) =>
+  apiPost<StageTestReport>(`${testReportsUrl(projectId, id)}/action`, { action, severity });
 
 export const syncStageProgress = (projectId: string) => apiPost<StageMatrix>(`/v1/quality-concept/projects/${projectId}/stage-progress/sync`, {});
 

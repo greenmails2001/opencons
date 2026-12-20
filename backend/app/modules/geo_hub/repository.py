@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import uuid
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select, update
@@ -390,20 +391,26 @@ class TileJobRepository(_BaseRepo):
 class SurveyCaptureRepository(_BaseRepo):
     model = SurveyCapture
 
+    @staticmethod
+    def _project_captures(project_id: uuid.UUID, station_chainage_m: Decimal | None):
+        stmt = select(SurveyCapture).where(SurveyCapture.project_id == project_id)
+        if station_chainage_m is not None:
+            stmt = stmt.where(SurveyCapture.station_chainage_m == station_chainage_m)
+        return stmt
+
     async def list_for_project(
-        self, project_id: uuid.UUID, *, offset: int = 0, limit: int = 200
+        self, project_id: uuid.UUID, *, offset: int = 0, limit: int = 200, station_chainage_m: Decimal | None = None
     ) -> list[SurveyCapture]:
         stmt = (
-            select(SurveyCapture)
-            .where(SurveyCapture.project_id == project_id)
+            self._project_captures(project_id, station_chainage_m)
             .order_by(SurveyCapture.captured_on.desc(), SurveyCapture.created_at.desc())
             .offset(offset)
             .limit(limit)
         )
         return list((await self.session.execute(stmt)).scalars().all())
 
-    async def count_for_project(self, project_id: uuid.UUID) -> int:
-        stmt = select(func.count()).select_from(SurveyCapture).where(SurveyCapture.project_id == project_id)
+    async def count_for_project(self, project_id: uuid.UUID, *, station_chainage_m: Decimal | None = None) -> int:
+        stmt = select(func.count()).select_from(self._project_captures(project_id, station_chainage_m).subquery())
         return int((await self.session.execute(stmt)).scalar_one())
 
     async def count_for_overlay(self, overlay_id: uuid.UUID, *, exclude: uuid.UUID | None = None) -> int:

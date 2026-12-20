@@ -184,6 +184,24 @@ describe('proofs tab', () => {
 });
 
 describe('stages tab', () => {
+  it('links a failed report to its exact NCR in the project register', async () => {
+    const ncrId = crypto.randomUUID();
+    mocked.getStageMatrix.mockResolvedValue(matrix([progress()]));
+    mocked.getStageTestReports.mockResolvedValue({
+      equipment_type: 'ventilation',
+      criteria: [],
+      items: [{
+        id: crypto.randomUUID(), revision_no: 1, state: 'submitted', verdict: 'failed',
+        criteria: [], measurements: {}, ncr_id: ncrId,
+      }],
+      can_draft: false, can_submit: false, can_review: false, can_approve: false, can_revise: false,
+    });
+    renderPage('stages');
+    fireEvent.click(await screen.findByTestId('matrix-cell'));
+    const panel = await screen.findByTestId('stage-test-reports');
+    expect(within(panel).getByRole('link')).toHaveAttribute('href', `/projects/p1/ncr?highlight=${ncrId}`);
+  });
+
   it('says what a blocked stage waits for', async () => {
     mocked.getStageMatrix.mockResolvedValue(matrix([progress()]));
     renderPage('stages');

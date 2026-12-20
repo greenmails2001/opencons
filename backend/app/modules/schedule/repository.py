@@ -7,6 +7,7 @@ No business logic - pure data access.
 """
 
 import uuid
+from decimal import Decimal
 from typing import Literal
 
 from sqlalchemy import Select, delete, func, select, update
@@ -133,6 +134,7 @@ class ActivityRepository:
         *,
         offset: int = 0,
         limit: int | None = 1000,
+        station_chainage_m: Decimal | None = None,
     ) -> tuple[list[Activity], int]:
         """List activities for a schedule in display order. Returns (activities, total).
 
@@ -145,6 +147,8 @@ class ActivityRepository:
         rearranges one page. See :func:`~app.modules.schedule.ordering.activity_order_terms`.
         """
         base = select(Activity).where(Activity.schedule_id == schedule_id)
+        if station_chainage_m is not None:
+            base = base.where(Activity.station_chainage_m == station_chainage_m)
 
         # Count
         count_stmt = select(func.count()).select_from(base.subquery())

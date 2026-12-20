@@ -124,6 +124,33 @@ async def test_orthophoto_upload_returns_the_sniffed_header(http_client, tenant_
 
 
 @pytest.mark.asyncio
+async def test_station_and_gps_round_trip_without_changing_the_footprint(http_client, tenant_a) -> None:
+    headers, project_id = tenant_a["headers"], tenant_a["project_id"]
+    point = {"station_chainage_m": "12350.125", "latitude": "52.5201000", "longitude": "13.4001000"}
+    res = await _upload(http_client, headers, project_id, **point)
+    assert res.status_code == 201, res.text
+    capture = res.json()
+    assert all(capture[key] == value for key, value in point.items())
+
+    listing = await http_client.get(
+        f"{BASE}/",
+        headers=headers,
+        params={"project_id": project_id, "station_chainage_m": point["station_chainage_m"]},
+    )
+    assert listing.status_code == 200, listing.text
+    assert [r["id"] for r in listing.json()["items"]] == [capture["id"]]
+    missing = await http_client.get(f"{BASE}/?project_id={project_id}&station_chainage_m=0", headers=headers)
+    assert missing.json()["total"] == 0
+
+    url = f"{BASE}/{capture['id']}"
+    assert (await http_client.patch(url, json={"latitude": "0"}, headers=headers)).status_code == 422
+    cleared = await http_client.patch(url, json={"latitude": None, "longitude": None}, headers=headers)
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["latitude"] is None and cleared.json()["longitude"] is None
+    assert cleared.json()["bbox_min_lat"] == capture["bbox_min_lat"]
+
+
+@pytest.mark.asyncio
 async def test_ungeoreferenced_tiff_is_accepted_with_a_warning(http_client, tenant_a) -> None:
     res = await _upload(http_client, tenant_a["headers"], tenant_a["project_id"], content=make_geotiff(epsg=None))
     assert res.status_code == 201, res.text

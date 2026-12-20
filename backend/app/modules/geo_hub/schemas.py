@@ -20,6 +20,7 @@ from app.core.decimal_types import (
     Decimal10_7,
     FiniteDecimal,
 )
+from app.core.station_location import StationLocationFields
 
 # Regex patterns shared across create + update + response shapes.
 _SOURCE_KIND_PATTERN = r"^(bim_model|federation|development|upload|point_cloud|photogrammetry)$"
@@ -890,7 +891,7 @@ SurveyKind = Literal["orthophoto", "point_cloud", "dsm"]
 SurveyPlatform = Literal["drone", "aircraft", "ground", "other"]
 
 
-class SurveyFromScan(BaseModel):
+class SurveyFromScan(StationLocationFields):
     """Register an existing point cloud scan as a dated survey capture."""
 
     scan_id: UUID
@@ -899,7 +900,7 @@ class SurveyFromScan(BaseModel):
     name: str | None = Field(default=None, max_length=255)
 
 
-class SurveyCapturePatch(BaseModel):
+class SurveyCapturePatch(StationLocationFields):
     name: str | None = Field(default=None, max_length=255)
     platform: SurveyPlatform | None = None
     captured_on: date | None = None
@@ -914,7 +915,7 @@ class SurveyFinding(BaseModel):
     message: str
 
 
-class SurveyCaptureResponse(BaseModel):
+class SurveyCaptureResponse(StationLocationFields):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID

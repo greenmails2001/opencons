@@ -14,7 +14,7 @@ Tables:
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -22,6 +22,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -34,6 +35,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.station_location import STATION_CHAINAGE_CHECK, STATION_GPS_CHECK
 from app.database import GUID, Base
 
 
@@ -104,6 +106,19 @@ class Activity(Base):
     """Individual activity / task in a schedule with WBS hierarchy."""
 
     __tablename__ = "oe_schedule_activity"
+    __table_args__ = (
+        CheckConstraint(
+            "evm_method IN ('linear', 'milestone', 'zero_hundred')",
+            name="ck_schedule_activity_evm_method",
+        ),
+        CheckConstraint(
+            "evm_completed_on IS NULL OR evm_method = 'zero_hundred'",
+            name="ck_schedule_activity_evm_completion",
+        ),
+        CheckConstraint(STATION_CHAINAGE_CHECK, name="ck_oe_schedule_activity_station"),
+        CheckConstraint(STATION_GPS_CHECK, name="ck_oe_schedule_activity_gps"),
+        Index("ix_oe_schedule_activity_schedule_station", "schedule_id", "station_chainage_m"),
+    )
 
     schedule_id: Mapped[uuid.UUID] = mapped_column(
         GUID(),
@@ -120,6 +135,9 @@ class Activity(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     wbs_code: Mapped[str] = mapped_column(String(50), nullable=False, default="")
+    station_chainage_m: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+    latitude: Mapped[Decimal | None] = mapped_column(Numeric(10, 7), nullable=True)
+    longitude: Mapped[Decimal | None] = mapped_column(Numeric(10, 7), nullable=True)
     start_date: Mapped[str] = mapped_column(String(40), nullable=False)
     end_date: Mapped[str] = mapped_column(String(40), nullable=False)
     duration_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -202,6 +220,9 @@ class Activity(Base):
         nullable=True,
         doc="Actual cost-to-date (AC). Optional - None when no actuals captured.",
     )
+
+    evm_method: Mapped[str] = mapped_column(String(16), nullable=False, default="linear", server_default="linear")
+    evm_completed_on: Mapped[date | None] = mapped_column(Date, nullable=True)
 
     # ── Progress rigor (T3.2) ────────────────────────────────────────────
     # How ``progress_pct`` is derived: ``physical`` (manual or step-driven,

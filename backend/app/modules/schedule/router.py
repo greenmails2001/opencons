@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 from app.core.content_disposition import attachment_disposition
 from app.core.csv_safety import neutralise_formula
+from app.core.decimal_types import Decimal12_3
 from app.core.i18n import get_locale
 from app.core.validation.messages import translate
 from app.dependencies import (
@@ -175,6 +176,9 @@ def _normalize_dependencies(deps: list | None) -> list[dict]:
 def _activity_to_response(activity: object) -> ActivityResponse:
     """Convert an Activity ORM model to an ActivityResponse schema."""
     return ActivityResponse(
+        station_chainage_m=getattr(activity, "station_chainage_m", None),
+        latitude=getattr(activity, "latitude", None),
+        longitude=getattr(activity, "longitude", None),
         id=activity.id,
         schedule_id=activity.schedule_id,
         parent_id=activity.parent_id,
@@ -187,6 +191,8 @@ def _activity_to_response(activity: object) -> ActivityResponse:
         progress_pct=_str_to_float(activity.progress_pct),
         status=activity.status,
         activity_type=activity.activity_type,
+        evm_method=getattr(activity, "evm_method", None) or "linear",
+        evm_completed_on=getattr(activity, "evm_completed_on", None),
         dependencies=_normalize_dependencies(activity.dependencies),
         resources=activity.resources or [],
         boq_position_ids=activity.boq_position_ids or [],
@@ -494,6 +500,7 @@ async def list_activities(
     session: SessionDep,
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=1000, ge=1, le=5000),
+    station_chainage_m: Decimal12_3 | None = Query(default=None, ge=0),
     service: ScheduleService = Depends(_get_service),
 ) -> ActivityListResponse:
     """List activities for a schedule, ordered by sort_order, one page at a time.
@@ -506,7 +513,8 @@ async def list_activities(
     programme that is missing work and looks finished.
     """
     await _verify_schedule_owner(service, session, schedule_id, _user_id, payload)
-    activities, total = await service.list_activities_for_schedule(schedule_id, offset=offset, limit=limit)
+    filters = {} if station_chainage_m is None else {"station_chainage_m": station_chainage_m}
+    activities, total = await service.list_activities_for_schedule(schedule_id, offset=offset, limit=limit, **filters)
     return ActivityListResponse(
         items=[_activity_to_response(a) for a in activities],
         total=total,
@@ -751,8 +759,8 @@ async def get_evm_summary(
     from datetime import date as _date
 
     from app.core.money import money_quantum
-    from app.modules.schedule.evm_math import EvmCostRow, compute_evm_summary
-    from app.modules.schedule.service_4d import resolve_schedule_currency
+    from app.modules.schedule.evm_math import compute_evm_summary
+    from app.modules.schedule.service_4d import activity_evm_row, load_evm_milestones, resolve_schedule_currency
 
     await _verify_schedule_owner(service, session, schedule_id, _user_id, payload)
 
@@ -769,16 +777,8 @@ async def get_evm_summary(
         target = _date.today()
 
     activities, _ = await service.list_activities_for_schedule(schedule_id, limit=5000)
-    rows = [
-        EvmCostRow(
-            start_date=a.start_date,
-            end_date=a.end_date,
-            cost_planned=a.cost_planned,
-            cost_actual=a.cost_actual,
-            progress_pct=a.progress_pct,
-        )
-        for a in activities
-    ]
+    milestones = await load_evm_milestones(session, activities)
+    rows = [activity_evm_row(a, milestones.get(a.id, ())) for a in activities]
     currency = await resolve_schedule_currency(session, schedule_id)
     summary = compute_evm_summary(rows, target, quantum=money_quantum(currency))
     data = summary.to_json()

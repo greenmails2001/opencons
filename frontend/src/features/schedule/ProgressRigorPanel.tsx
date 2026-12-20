@@ -62,6 +62,7 @@ interface ActivityLite {
   progress_pct?: number | string;
   status?: string;
   percent_complete_type?: string;
+  evm_method?: import('./api').EvmMethod;
 }
 
 interface ProgressRigorPanelProps {
@@ -237,7 +238,12 @@ export function ProgressRigorPanel({ scheduleId, activities, currency, dataDate 
             ))}
           </select>
         </div>
-        {selected && <ActivityProgressEditor key={selected.id} scheduleId={scheduleId} activityId={selected.id} />}
+        {selected && <ActivityProgressEditor
+          key={selected.id}
+          scheduleId={scheduleId}
+          activityId={selected.id}
+          milestoneEvm={selected.evm_method === 'milestone'}
+        />}
       </Card>
     </div>
   );
@@ -256,7 +262,9 @@ function PvStat({ label, value, loading }: { label: string; value: string; loadi
 
 /* ── Per-activity editor ───────────────────────────────────────────────── */
 
-function ActivityProgressEditor({ scheduleId, activityId }: { scheduleId: string; activityId: string }) {
+function ActivityProgressEditor({
+  scheduleId, activityId, milestoneEvm,
+}: { scheduleId: string; activityId: string; milestoneEvm: boolean }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const addToast = useToastStore((s) => s.addToast);
@@ -455,16 +463,16 @@ function ActivityProgressEditor({ scheduleId, activityId }: { scheduleId: string
         />
       )}
 
-      {/* steps (physical only) */}
-      {pctType === 'physical' && (
+      {(pctType === 'physical' || milestoneEvm) && (
         <StepChecklist
           activityId={activityId}
           steps={steps.data ?? []}
           loading={steps.isLoading}
+          milestoneEvm={milestoneEvm}
           onChanged={() => {
             steps.refetch();
-            // The parent % is recomputed server-side; re-seed the view.
-            scheduleApi.updateProgressTyped(activityId, {}).then(applyResult);
+            void qc.invalidateQueries({ queryKey: ['schedule', scheduleId] });
+            if (pctType === 'physical') scheduleApi.updateProgressTyped(activityId, {}).then(applyResult);
           }}
         />
       )}
@@ -572,11 +580,13 @@ function StepChecklist({
   activityId,
   steps,
   loading,
+  milestoneEvm,
   onChanged,
 }: {
   activityId: string;
   steps: import('./api').ActivityStep[];
   loading: boolean;
+  milestoneEvm: boolean;
   onChanged: () => void;
 }) {
   const { t } = useTranslation();
@@ -587,7 +597,7 @@ function StepChecklist({
   const rolled = useMemo(() => rollupSteps(steps), [steps]);
 
   const add = useMutation({
-    mutationFn: () => scheduleApi.createStep(activityId, { name: newName || t('schedule.step', { defaultValue: 'Step' }), weight: 1, percent_complete: 0 }),
+    mutationFn: () => scheduleApi.createStep(activityId, { name: newName || t('schedule.step', { defaultValue: 'Step' }), weight: 1, percent_complete: 0, ...(milestoneEvm ? { is_milestone: true } : {}) }),
     onSuccess: () => {
       setNewName('');
       onChanged();
@@ -643,6 +653,32 @@ function StepChecklist({
                   className="w-16"
                 />
               </label>
+              {s.is_milestone && (
+                <>
+                  <label className="flex items-center gap-1 text-2xs text-content-tertiary">
+                    {t('schedule.evm_planned_on')}
+                    <Input
+                      type="date"
+                      defaultValue={s.planned_on ?? ''}
+                      onBlur={(e) => {
+                        const value = e.target.value || null;
+                        if (value !== (s.planned_on ?? null)) update.mutate({ id: s.id, data: { planned_on: value } });
+                      }}
+                    />
+                  </label>
+                  <label className="flex items-center gap-1 text-2xs text-content-tertiary">
+                    {t('schedule.evm_completed_on')}
+                    <Input
+                      type="date"
+                      defaultValue={s.completed_on ?? ''}
+                      onBlur={(e) => {
+                        const value = e.target.value || null;
+                        if (value !== (s.completed_on ?? null)) update.mutate({ id: s.id, data: { completed_on: value } });
+                      }}
+                    />
+                  </label>
+                </>
+              )}
               <button
                 type="button"
                 title={t('schedule.milestone', { defaultValue: 'Milestone' })}

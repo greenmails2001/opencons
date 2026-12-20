@@ -42,6 +42,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.dependencies import (
     CurrentUserId,
+    CurrentUserPayload,
     RequirePermission,
     SessionDep,
     verify_project_access,
@@ -141,6 +142,7 @@ def _issue_to_response(issue: Any) -> IssueResponse:
         status=issue.status,
         resolution=issue.resolution,
         raised_by=issue.raised_by,
+        ncr_id=getattr(issue, "ncr_id", None),
         closed_by=issue.closed_by,
         closed_at=issue.closed_at,
         metadata=getattr(issue, "metadata_", {}),
@@ -525,11 +527,14 @@ async def update_issue(
     data: IssueUpdate,
     user_id: CurrentUserId,
     session: SessionDep,
+    payload: CurrentUserPayload,
     service: CommissioningService = Depends(_get_service),
 ) -> IssueResponse:
     """Update an issue (change severity, close it with a resolution, ...)."""
-    _, system = await service.resolve_issue_context(issue_id)
+    existing, system = await service.resolve_issue_context(issue_id)
     await verify_project_access(system.project_id, user_id, session)
+    if data.status == "closed" and (existing.severity == "critical" or data.severity == "critical"):
+        await RequirePermission("commissioning.commission")(payload)
     issue = await service.update_issue(issue_id, data, user_id=user_id)
     await session.commit()
     return _issue_to_response(issue)

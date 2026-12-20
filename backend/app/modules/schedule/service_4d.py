@@ -31,6 +31,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from math import ceil
 from typing import Any, Protocol
 
 from sqlalchemy import select
@@ -464,10 +465,11 @@ class ScheduleSnapshotService:
                 loaded = []
             elements = {str(e.get("stable_id")): e for e in loaded if e.get("stable_id")}
 
+        milestones = await load_evm_milestones(self.session, activities)
         tasks: list[TaskCost] = []
         has_cost = False
         for a in activities:
-            bac, pv, ev, ac = activity_evm_terms(a, as_of_date)
+            bac, pv, ev, ac = activity_evm_terms(a, as_of_date, milestones.get(a.id, ()))
             if a.cost_planned is not None or a.cost_actual is not None:
                 has_cost = True
             ids = list(dict.fromkeys(ids_by_task.get(a.id, [])))
@@ -658,18 +660,16 @@ class DashboardResult:
 # S-curve and WBS money stay Decimal end to end (no float contamination).
 from app.modules.schedule.evm_math import (  # noqa: E402
     EvmCostRow,
+    EvmMilestone,
     EvmSummary,
-    coerce_progress_decimal,
     compute_evm_summary,
-    planned_value_decimal,
+    measurement_values,
 )
 
 # Money is quantized to the minor unit of the currency it is denominated in,
 # resolved through ``app.core.money.money_quantum``. There is deliberately no
 # quantum constant here: a literal cannot know its currency, which is how a yen
-# acquires decimals nothing can settle. ``_HUNDRED_D`` is the percent divisor in
-# Decimal (a ratio, not money, so it is a constant and stays one).
-_HUNDRED_D = Decimal("100")
+# acquires decimals nothing can settle.
 
 
 def _q_money(value: Decimal, currency: str) -> Decimal:
@@ -689,13 +689,44 @@ def _q_money(value: Decimal, currency: str) -> Decimal:
     return value.quantize(money_quantum(currency), rounding=ROUND_HALF_UP)
 
 
-def activity_evm_terms(a: Activity, as_of_date: date) -> tuple[Decimal, Decimal, Decimal, Decimal]:
-    """Return ``(bac, pv, ev, ac)`` for one activity at ``as_of_date``; shared by the dashboard and the 5D snapshot."""
-    bac = a.cost_planned if a.cost_planned is not None else Decimal("0")
-    ac = a.cost_actual if a.cost_actual is not None else Decimal("0")
-    pv = planned_value_decimal(a.start_date, a.end_date, bac, as_of_date)
-    ev = bac * (coerce_progress_decimal(a.progress_pct) / _HUNDRED_D) if bac else Decimal("0")
-    return bac, pv, ev, ac
+def activity_evm_row(a: Activity, milestones: tuple[EvmMilestone, ...] = ()) -> EvmCostRow:
+    return EvmCostRow(
+        start_date=a.start_date,
+        end_date=a.end_date,
+        cost_planned=a.cost_planned,
+        cost_actual=a.cost_actual,
+        progress_pct=a.progress_pct,
+        method=getattr(a, "evm_method", None) or "linear",
+        completed_on=getattr(a, "evm_completed_on", None),
+        milestones=milestones,
+    )
+
+
+async def load_evm_milestones(
+    session: AsyncSession, activities: list[Activity]
+) -> dict[uuid.UUID, tuple[EvmMilestone, ...]]:
+    """Fetch EVM milestones in one query, without loading other progress steps."""
+    from app.modules.schedule.progress_models import ProgressStep
+
+    activity_ids = [a.id for a in activities if getattr(a, "evm_method", None) == "milestone"]
+    if not activity_ids:
+        return {}
+    stmt = select(ProgressStep).where(
+        ProgressStep.activity_id.in_(activity_ids), ProgressStep.is_milestone.is_(True), ProgressStep.weight > 0
+    )
+    result: dict[uuid.UUID, list[EvmMilestone]] = {}
+    for step in (await session.scalars(stmt)).all():
+        result.setdefault(step.activity_id, []).append(EvmMilestone(step.weight, step.planned_on, step.completed_on))
+    return {activity_id: tuple(steps) for activity_id, steps in result.items()}
+
+
+def activity_evm_terms(
+    a: Activity, as_of_date: date, milestones: tuple[EvmMilestone, ...] = ()
+) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """Return (BAC, PV, EV, AC) for the dashboard and the 5D snapshot."""
+    row = activity_evm_row(a, milestones)
+    pv, ev = measurement_values(row, as_of_date)
+    return row.cost_planned or Decimal(0), pv, ev, row.cost_actual or Decimal(0)
 
 
 async def resolve_schedule_currency(session: AsyncSession, schedule_id: uuid.UUID) -> str:
@@ -762,12 +793,13 @@ class ScheduleDashboardService:
         # way the S-curve does: an activity past its planned end contributes its
         # full cost_planned, one in progress contributes a linear proration over
         # [start, end], and one not yet started contributes nothing.
+        milestones = await load_evm_milestones(self.session, activities)
         total_pv = Decimal("0")
         total_ev = Decimal("0")
         total_ac = Decimal("0")
         any_cost = False
         for a in activities:
-            bac, pv, ev, ac = activity_evm_terms(a, as_of_date)
+            bac, pv, ev, ac = activity_evm_terms(a, as_of_date, milestones.get(a.id, ()))
             if a.cost_planned is not None or a.cost_actual is not None:
                 any_cost = True
             total_pv += pv
@@ -782,7 +814,7 @@ class ScheduleDashboardService:
             cpi = float(total_ev / total_ac) if total_ac > 0 else None
 
         # ── S-curve (daily samples between project start and as_of) ───
-        s_curve = self._build_s_curve(activities, as_of_date, currency)
+        s_curve = self._build_s_curve(activities, as_of_date, currency, milestones)
 
         # ── WBS breakdown (top-level wbs_code prefix) ─────────────────
         by_wbs: dict[str, WBSBucket] = {}
@@ -794,7 +826,8 @@ class ScheduleDashboardService:
             a_actual = a.cost_actual if a.cost_actual is not None else Decimal("0")
             bucket.planned_value += a_planned
             bucket.actual_cost += a_actual
-            bucket.earned_value += a_planned * (coerce_progress_decimal(a.progress_pct) / _HUNDRED_D)
+            row = activity_evm_row(a, milestones.get(a.id, ()))
+            bucket.earned_value += measurement_values(row, as_of_date)[1]
 
         # Roll up progress per WBS as duration-weighted mean.
         wbs_weights: dict[str, float] = {}
@@ -846,15 +879,20 @@ class ScheduleDashboardService:
             currency=currency,
         )
 
-    def _build_s_curve(self, activities: list[Activity], as_of_date: date, currency: str) -> list[SCurvePoint]:
+    def _build_s_curve(
+        self,
+        activities: list[Activity],
+        as_of_date: date,
+        currency: str,
+        milestones: dict[uuid.UUID, tuple[EvmMilestone, ...]] | None = None,
+    ) -> list[SCurvePoint]:
         """Build a daily-sampled S-curve from project start to ``as_of_date``.
 
         For each day we compute:
 
-        * PV: cumulative planned value of every activity whose ``end_date``
-          is on or before that day (i.e. should have been earned by then).
-        * EV: cumulative earned value at that day, prorated linearly between
-          start_date and end_date by current progress.
+        * PV: cumulative planned value using each activity's measurement method.
+        * EV: dated credit for milestone and 0-100 activities, with the legacy
+          approximation for linear activities.
         * AC: assume actual cost accrues uniformly over [start, end] for the
           activity at its current progress percent (best the MVP can do
           without daily ``cost_actual`` history).
@@ -873,48 +911,54 @@ class ScheduleDashboardService:
             return []
         project_start = min(starts_real)
         project_end = max(ends_real)
-        end_for_curve = min(project_end, as_of_date)
+        milestone_map = milestones or {}
+        rows = [activity_evm_row(a, milestone_map.get(a.id, ())) for a in activities]
+        dated_events = {
+            day
+            for row in rows
+            for day in (row.completed_on, *(d for m in row.milestones for d in (m.planned_on, m.completed_on)))
+            if day is not None and day <= as_of_date
+        }
+        dated_events.update(
+            finish
+            for row in rows
+            if row.method == "zero_hundred"
+            and (finish := _parse_iso(row.end_date)) is not None
+            and finish <= as_of_date
+        )
+        project_start = min(dated_events | {project_start})
+        end_for_curve = min(max(dated_events | {project_end}), as_of_date)
+        if any(row.method != "linear" for row in rows):
+            end_for_curve = as_of_date
         if end_for_curve < project_start:
             return []
 
         span_days = (end_for_curve - project_start).days
         # Choose a step so we emit at most ~90 points.
-        step_days = 1
-        if span_days > 90:
-            step_days = max(span_days // 90, 1)
+        step_days = max(ceil(span_days / 90), 1)
 
+        sample_dates = dated_events | {end_for_curve}
+        sample_dates.update(project_start + timedelta(days=i) for i in range(0, span_days + 1, step_days))
         points: list[SCurvePoint] = []
-        cursor = project_start
-        while cursor <= end_for_curve:
-            # Accumulate money in Decimal; the date-span ratios are Decimal too
-            # so no binary float ever multiplies a money amount.
-            pv = Decimal("0")
-            ev = Decimal("0")
-            ac = Decimal("0")
-            for a in activities:
-                a_start = _parse_iso(a.start_date)
-                a_end = _parse_iso(a.end_date)
-                a_pv = a.cost_planned if a.cost_planned is not None else Decimal("0")
-                a_ac = a.cost_actual if a.cost_actual is not None else Decimal("0")
-                a_progress = coerce_progress_decimal(a.progress_pct) / _HUNDRED_D
-                if a_start is None or a_end is None or a_pv == 0:
+        for cursor in sorted(sample_dates):
+            pv = Decimal(0)
+            ev = Decimal(0)
+            ac = Decimal(0)
+            for row in rows:
+                a_start = _parse_iso(row.start_date)
+                a_end = _parse_iso(row.end_date)
+                planned, earned = measurement_values(row, cursor)
+                pv += planned
+                if row.method != "linear":
+                    ev += earned
+                if a_start is None or a_end is None or cursor < a_start or not row.cost_planned:
                     continue
-                if cursor >= a_end:
-                    pv += a_pv
-                elif cursor >= a_start:
-                    duration = max((a_end - a_start).days, 1)
-                    elapsed = (cursor - a_start).days
-                    pv += a_pv * (Decimal(elapsed) / Decimal(duration))
-                # EV / AC reflect the current progress reading prorated by
-                # how far through the activity the cursor is. This is a
-                # straight-line approximation (good enough for the MVP).
-                if cursor >= a_start:
-                    duration = max((a_end - a_start).days, 1)
-                    elapsed = min((cursor - a_start).days, duration)
-                    fraction = Decimal(elapsed) / Decimal(duration)
-                    ev_now = a_pv * a_progress
-                    ev += ev_now * fraction
-                    ac += a_ac * fraction
+                duration = max((a_end - a_start).days, 1)
+                elapsed = min((cursor - a_start).days, duration)
+                fraction = Decimal(elapsed) / Decimal(duration)
+                if row.method == "linear":
+                    ev += earned * fraction
+                ac += (row.cost_actual or Decimal(0)) * fraction
             points.append(
                 SCurvePoint(
                     date=cursor.isoformat(),
@@ -923,7 +967,6 @@ class ScheduleDashboardService:
                     actual_cost=_q_money(ac, currency),
                 )
             )
-            cursor += timedelta(days=step_days)
         return points
 
 

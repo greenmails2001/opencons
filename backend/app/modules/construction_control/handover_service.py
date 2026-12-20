@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.events import publish_after_commit
 from app.core.json_merge import merge_metadata
+from app.modules.construction_control.critical_defects import require_critical_clear
 from app.modules.construction_control.deletion import HolderCount, refuse_if_held, refuse_if_locked
 from app.modules.construction_control.gating_service import GatingService
 from app.modules.construction_control.models import (
@@ -319,6 +320,7 @@ class HandoverService:
                 detail=f"Cannot override the gate of a handover package with status '{package.status}'",
             )
 
+        await require_critical_clear(self.session, package.project_id)
         ncr_id = await self._raise_ncr_for_override(package, data, blocking_numbers, user_id)
         await self.packages.update_fields(
             package_id,
@@ -367,6 +369,7 @@ class HandoverService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Cannot issue a revoked handover package",
             )
+        await require_critical_clear(self.session, package.project_id)
         if not self.can_issue(package):
             blockers = []
             if package.open_ncr_count:

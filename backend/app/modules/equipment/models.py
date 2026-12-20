@@ -26,6 +26,7 @@ from decimal import Decimal
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     Float,
@@ -37,9 +38,16 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.dialects.postgresql import INET, MACADDR
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.station_location import STATION_CHAINAGE_CHECK, STATION_GPS_CHECK
 from app.database import GUID, Base
+
+ITS_EQUIPMENT_KINDS = ("camera_anpr", "wim_sensor", "plc_cabinet", "other")
+ITS_KIND_CHECK = "kind IN (" + ", ".join(repr(kind) for kind in ITS_EQUIPMENT_KINDS) + ")"
+ITS_HOST_ADDRESS_CHECK = "masklen(ip_address) = CASE family(ip_address) WHEN 4 THEN 32 ELSE 128 END"
+ITS_MAC_UNIQUE = "uq_oe_equipment_its_mac_address"
 
 
 class EquipmentType(Base):
@@ -156,8 +164,38 @@ class Equipment(Base):
         server_default="{}",
     )
 
+    its: Mapped[ITSEquipment | None] = relationship(lazy="selectin", cascade="all, delete-orphan", passive_deletes=True)
+
     def __repr__(self) -> str:
         return f"<Equipment {self.code} ({self.name}/{self.status})>"
+
+
+class ITSEquipment(Base):
+    """Network identity and fixed installation position for a unit in the equipment register."""
+
+    __tablename__ = "oe_equipment_its"
+    __table_args__ = (
+        UniqueConstraint("equipment_id", name="uq_oe_equipment_its_equipment_id"),
+        UniqueConstraint("mac_address", name=ITS_MAC_UNIQUE),
+        CheckConstraint(ITS_KIND_CHECK, name="kind"),
+        CheckConstraint(ITS_HOST_ADDRESS_CHECK, name="host_address"),
+        CheckConstraint(STATION_CHAINAGE_CHECK, name="station_chainage"),
+        CheckConstraint(STATION_GPS_CHECK, name="gps_pair"),
+        Index("ix_oe_equipment_its_calibration_expires_on", "calibration_expires_on"),
+    )
+
+    equipment_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("oe_equipment_equipment.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    mac_address: Mapped[str | None] = mapped_column(MACADDR, nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(INET, nullable=True)
+    co_reference: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    cq_reference: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    calibration_expires_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    station_chainage_m: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+    latitude: Mapped[Decimal | None] = mapped_column(Numeric(10, 7), nullable=True)
+    longitude: Mapped[Decimal | None] = mapped_column(Numeric(10, 7), nullable=True)
 
 
 class TelemetryReading(Base):

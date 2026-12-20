@@ -2002,6 +2002,9 @@ class ScheduleService:
             name=data.name,
             description=data.description,
             wbs_code=wbs_code,
+            station_chainage_m=data.station_chainage_m,
+            latitude=data.latitude,
+            longitude=data.longitude,
             start_date=data.start_date,
             end_date=data.end_date,
             duration_days=duration,
@@ -2018,6 +2021,8 @@ class ScheduleService:
             activity_code=activity_code,
             bim_element_ids=data.bim_element_ids,
             metadata_=data.metadata,
+            evm_method=data.evm_method,
+            evm_completed_on=data.evm_completed_on if data.evm_method == "zero_hundred" else None,
             cost_planned=data.cost_planned,
             cost_actual=data.cost_actual,
             percent_complete_type=data.percent_complete_type,
@@ -2174,8 +2179,13 @@ class ScheduleService:
         *,
         offset: int = 0,
         limit: int = 1000,
+        station_chainage_m: Decimal | None = None,
     ) -> tuple[list[Activity], int]:
         """List activities for a schedule ordered by sort_order."""
+        if station_chainage_m is not None:
+            return await self.activity_repo.list_for_schedule(
+                schedule_id, offset=offset, limit=limit, station_chainage_m=station_chainage_m
+            )
         return await self.activity_repo.list_for_schedule(schedule_id, offset=offset, limit=limit)
 
     async def _reject_dependency_cycles(
@@ -2492,6 +2502,13 @@ class ScheduleService:
         current_status = activity.status
 
         fields = data.model_dump(exclude_unset=True)
+        if "evm_method" in fields and fields["evm_method"] is None:
+            raise HTTPException(status_code=422, detail="EVM measurement method is required")
+        if fields.get("evm_method", getattr(activity, "evm_method", "linear")) != "zero_hundred":
+            if fields.get("evm_completed_on") is not None:
+                raise HTTPException(status_code=422, detail="EVM completion date requires the 0-100 measurement method")
+            if "evm_method" in fields:
+                fields["evm_completed_on"] = None
         # A typed duration or finish pins the length: a BOQ quantity change no
         # longer rescales it (see ``boq_followup``) until metadata unlocks it.
         typed_length = fields.get("duration_days") is not None or fields.get("end_date") is not None
@@ -3525,7 +3542,12 @@ class ScheduleService:
                     color=act.color,
                     boq_position_ids=act.boq_position_ids or [],
                     wbs_code=act.wbs_code,
+                    station_chainage_m=getattr(act, "station_chainage_m", None),
+                    latitude=getattr(act, "latitude", None),
+                    longitude=getattr(act, "longitude", None),
                     activity_type=act.activity_type,
+                    evm_method=getattr(act, "evm_method", None) or "linear",
+                    evm_completed_on=getattr(act, "evm_completed_on", None),
                     status=effective_status,
                     calendar_id=act.calendar_id,
                     assignee_id=act.assignee_id,

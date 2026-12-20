@@ -41,6 +41,7 @@ from app.core.storage import module_uploads_dir
 from app.modules.closeout import dossier as dz
 from app.modules.closeout.models import CloseoutDelivery, CloseoutDossier, CloseoutPackage
 from app.modules.closeout.service import _GENERATED_KINDS, CloseoutService, _safe_zip_name
+from app.modules.construction_control.critical_defects import require_critical_clear
 
 logger = logging.getLogger(__name__)
 
@@ -254,6 +255,26 @@ class DossierService:
         state = "errors" if "error" in severities else "warnings" if failed else "passed"
         return state, failed, context
 
+    @staticmethod
+    def _reject_failed_check(state: str, findings: list[dict[str, Any]], locale: str | None = None) -> None:
+        if state == "errors":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "message": t("closeout_dossier.blocked", locale),
+                    "check_status": state,
+                    "results": findings,
+                },
+            )
+
+    async def require_strict_release(
+        self, package: CloseoutPackage, scope: dict[str, Any] | None = None, locale: str | None = None
+    ) -> None:
+        if self.get_config(package)["strict_release"]:
+            await require_critical_clear(self.session, package.project_id)
+            state, findings, _ = await self.run_checks(package, scope or dz.normalise_scope(None, None), locale)
+            self._reject_failed_check(state, findings, locale)
+
     # ── Request (queue the build) ────────────────────────────────────────
 
     async def request(
@@ -271,18 +292,14 @@ class DossierService:
         Raises 409 with the findings when the checklist has errors and
         ``allow_incomplete`` is not set.
         """
+        strict = self.get_config(package)["strict_release"]
+        if deliveries or strict:
+            await require_critical_clear(self.session, package.project_id)
         for entry in deliveries:
             await self.validate_target(package.project_id, entry, requested_by)
         check_status, failed, _context = await self.run_checks(package, scope, locale)
-        if check_status == "errors" and not allow_incomplete:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail={
-                    "message": t("closeout_dossier.blocked", locale),
-                    "check_status": check_status,
-                    "results": failed,
-                },
-            )
+        if strict or not allow_incomplete:
+            self._reject_failed_check(check_status, failed, locale)
         dossier = CloseoutDossier(
             package_id=package.id,
             project_id=package.project_id,
@@ -333,6 +350,9 @@ class DossierService:
         package = await self.closeout.get_package_or_404(dossier.package_id)
         locale = (dossier.metadata_ or {}).get("locale")
         scope = dossier.scope or {"kind": "project", "value": None}
+        await self.require_strict_release(package, scope, locale)
+        if self.get_config(package)["strict_release"]:
+            self._reject_failed_check(dossier.check_status or "errors", dossier.check_results, locale)
         parts = await self.closeout._collect_package(package)
         members: list[tuple[str, bytes]] = list(parts["documents"]) + list(parts["generated"])
         notes: list[str] = list(parts["notes"])
@@ -561,6 +581,11 @@ class DossierService:
         """Deliver a built dossier through one channel and log the attempt."""
         if dossier.status not in ("built", "delivered") or not dossier.file_path:
             raise HTTPException(status_code=409, detail="Dossier is not built yet")
+        await require_critical_clear(self.session, dossier.project_id)
+        package = await self.closeout.get_package_or_404(dossier.package_id)
+        if self.get_config(package)["strict_release"]:
+            self._reject_failed_check(dossier.check_status or "errors", dossier.check_results)
+            await self.require_strict_release(package, dossier.scope)
         channel = str(entry.get("channel") or "download")
         delivery = CloseoutDelivery(
             dossier_id=dossier.id,

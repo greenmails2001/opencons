@@ -23,6 +23,7 @@ import {
   putSurveyObservation,
   surveyFromScan,
   updateRasterOverlay,
+  updateSurvey,
   uploadOrthophoto,
 } from './api';
 import {
@@ -43,6 +44,8 @@ import {
 } from './surveyProgress';
 import type { SurveyCapture, SurveyPlatform, SurveyProgressRow } from './types';
 import { fmtFixed } from '@/shared/lib/formatters';
+import { useHasPermission } from '@/shared/lib/permissionGates';
+import { StationLocationEditor, type StationLocation } from '@/shared/ui/StationLocationEditor';
 
 interface SurveysPanelProps {
   projectId: string;
@@ -52,6 +55,7 @@ interface SurveysPanelProps {
 export function SurveysPanel({ projectId, onClose }: SurveysPanelProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const canEditLocation = useHasPermission('geo_hub.update');
   const { confirm, ...confirmProps } = useConfirm();
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -62,6 +66,7 @@ export function SurveysPanel({ projectId, onClose }: SurveysPanelProps) {
   const [formErrors, setFormErrors] = useState<string[]>([]);
   const [lastAdded, setLastAdded] = useState<SurveyCapture | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [stationFilter, setStationFilter] = useState('');
   const [earlierId, setEarlierId] = useState<string>('');
   const [laterId, setLaterId] = useState<string>('');
   const [blend, setBlend] = useState<number>(50);
@@ -88,6 +93,9 @@ export function SurveysPanel({ projectId, onClose }: SurveysPanelProps) {
   });
 
   const surveys = useMemo(() => sortSurveys(surveysQuery.data ?? []), [surveysQuery.data]);
+  const matchingSurveys = surveys.filter((s) =>
+    stationFilter === '' || (s.station_chainage_m != null && Number(s.station_chainage_m) === Number(stationFilter)),
+  );
   const selected = surveys.find((s) => s.id === selectedId) ?? null;
   const withImage = surveys.filter((s) => s.overlay_id);
   const overlayById = useMemo(() => {
@@ -132,6 +140,12 @@ export function SurveysPanel({ projectId, onClose }: SurveysPanelProps) {
       updateRasterOverlay(overlayId, { visible }),
     onSuccess: refreshOverlays,
     onError: (err) => fail('geo_hub.surveys.load_failed', 'Could not load surveys.', err),
+  });
+
+  const locationMutation = useMutation({
+    mutationFn: ({ id, location }: { id: string; location: StationLocation }) => updateSurvey(id, location),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['geo-hub', 'surveys', projectId] }),
+    onError: (err) => fail('toasts.update_failed', 'Update failed', err),
   });
 
   const deleteMutation = useMutation({
@@ -383,8 +397,18 @@ export function SurveysPanel({ projectId, onClose }: SurveysPanelProps) {
             <h3 className="oe-card-title">
               {t('geo_hub.surveys.list.title', { defaultValue: 'Surveys by date' })}
             </h3>
+            <input
+              type="number"
+              min="0"
+              step="0.001"
+              className="oe-input oe-input-sm w-full"
+              aria-label={`${t('common.filter')} ${t('survey.setting_out.col.chainage')}`}
+              placeholder={t('survey.setting_out.col.chainage')}
+              value={stationFilter}
+              onChange={(event) => setStationFilter(event.target.value)}
+            />
             <ul className="space-y-1">
-              {surveys.map((s) => {
+              {matchingSurveys.map((s) => {
                 const visible = s.overlay_id ? (overlayById.get(s.overlay_id)?.visible ?? false) : false;
                 return (
                   <li
@@ -402,6 +426,11 @@ export function SurveysPanel({ projectId, onClose }: SurveysPanelProps) {
                         {t(`geo_hub.surveys.platform.${s.platform}`, { defaultValue: PLATFORM_DEFAULT[s.platform] ?? s.platform })}
                         {formatGsd(s.gsd_cm) ? ` · ${formatGsd(s.gsd_cm)}` : ''}
                       </span>
+                      {s.station_chainage_m != null && (
+                        <span className="block text-2xs tabular-nums text-content-tertiary">
+                          {t('survey.setting_out.col.chainage')} {s.station_chainage_m}
+                        </span>
+                      )}
                     </button>
                     {s.overlay_id ? (
                       <button
@@ -479,6 +508,19 @@ export function SurveysPanel({ projectId, onClose }: SurveysPanelProps) {
           <p className="text-2xs text-content-tertiary">
             {t('geo_hub.surveys.compare.need_two', { defaultValue: 'Add a second survey with an image to compare dates.' })}
           </p>
+        )}
+
+        {selected && (
+          <section className="space-y-2 rounded-lg border border-border p-3">
+            <h3 className="oe-card-title">{t('construction_control.field.location')}</h3>
+            <StationLocationEditor
+              key={selected.id}
+              location={selected}
+              disabled={!canEditLocation}
+              busy={locationMutation.isPending}
+              onSave={(location) => locationMutation.mutate({ id: selected.id, location })}
+            />
+          </section>
         )}
 
         {/* Progress table */}

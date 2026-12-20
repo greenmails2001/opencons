@@ -2212,6 +2212,7 @@ export function ScheduleDetail({
                   name: a.name,
                   progress_pct: a.progress_pct,
                   status: a.status,
+                  evm_method: a.evm_method,
                 }))}
                 currency={projectCurrency}
                 dataDate={schedule.start_date}

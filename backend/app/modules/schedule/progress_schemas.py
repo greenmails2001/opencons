@@ -11,6 +11,7 @@ ratios and serialise as numbers.
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -59,6 +60,8 @@ class StepCreate(BaseModel):
     percent_complete: Decimal = Field(default=Decimal("0"), ge=0, le=100)
     sort_order: int = Field(default=0, ge=0)
     is_milestone: bool = False
+    planned_on: date | None = None
+    completed_on: date | None = None
 
 
 class StepPatch(BaseModel):
@@ -71,6 +74,8 @@ class StepPatch(BaseModel):
     percent_complete: Decimal | None = Field(default=None, ge=0, le=100)
     sort_order: int | None = Field(default=None, ge=0)
     is_milestone: bool | None = None
+    planned_on: date | None = None
+    completed_on: date | None = None
 
 
 class StepResponse(BaseModel):
@@ -85,6 +90,8 @@ class StepResponse(BaseModel):
     percent_complete: float
     sort_order: int
     is_milestone: bool
+    planned_on: date | None = None
+    completed_on: date | None = None
 
 
 class SuspendRequest(BaseModel):

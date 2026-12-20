@@ -40,7 +40,8 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import GUID, Base
@@ -230,6 +231,9 @@ class CommissioningStageDef(Base):
     evidence_types: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     # {"mode": "all"} | {"mode": "system_types", "values": [...]} | {"mode": "systems", "values": [...]}
     applies_to: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    measurement_schemas: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False, default=dict, server_default="{}"
+    )
     # catalogue code this row was copied from ("" for a stage the project added).
     catalogue_code: Mapped[str] = mapped_column(String(40), nullable=False, default="")
 
@@ -260,6 +264,59 @@ class StageProgress(Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
     __mapper_args__ = {"version_id_col": version}
+
+
+class StageTestReport(Base):
+    """A revision of the measured test for a commissioning stage."""
+
+    __tablename__ = "oe_qconcept_stage_test_report"
+    __table_args__ = (
+        UniqueConstraint("stage_progress_id", "revision_no", name="uq_qc_test_stage_rev"),
+        UniqueConstraint("supersedes_id", name="uq_qc_test_supersedes"),
+        UniqueConstraint("ncr_id", name="uq_qc_test_ncr"),
+        CheckConstraint("revision_no > 0", name="qc_test_revision_positive"),
+        CheckConstraint(
+            "state IN ('draft', 'submitted', 'reviewed', 'approved', 'superseded')",
+            name="qc_test_state",
+        ),
+        CheckConstraint(
+            "verdict IS NULL OR verdict IN ('passed', 'failed')", name="qc_test_verdict"
+        ),
+        CheckConstraint(
+            "state <> 'approved' OR (verdict IS NOT NULL AND verdict = 'passed' AND approved_by IS NOT NULL)",
+            name="qc_test_approved_passed",
+        ),
+        CheckConstraint(
+            "reviewed_by IS NULL OR reviewed_by <> created_by", name="qc_test_independent_review"
+        ),
+        CheckConstraint(
+            "approved_by IS NULL OR (reviewed_by IS NOT NULL AND approved_by <> reviewed_by AND approved_by <> created_by)",
+            name="qc_test_independent_approval",
+        ),
+    )
+
+    stage_progress_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("oe_qconcept_stage_progress.id", ondelete="RESTRICT"), nullable=False
+    )
+    revision_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    supersedes_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("oe_qconcept_stage_test_report.id", ondelete="RESTRICT"), nullable=True
+    )
+    ncr_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("oe_ncr_ncr.id", ondelete="RESTRICT"), nullable=True
+    )
+    equipment_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    verdict: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    criteria: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False
+    )
+    measurements: Mapped[dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB(), "postgresql"), nullable=False, default=dict
+    )
+    created_by: Mapped[uuid.UUID] = mapped_column(GUID(), nullable=False)
+    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(GUID(), nullable=True)
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(GUID(), nullable=True)
 
 
 class AcceptanceUnit(Base):

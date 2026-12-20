@@ -15,7 +15,10 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 # Shared regex patterns for the closed vocabularies.
-_SYSTEM_TYPE_PATTERN = r"^(hvac|electrical|fire|plumbing|mechanical|controls|elevator|security|other)$"
+_SYSTEM_TYPE_PATTERN = (
+    r"^(hvac|electrical|fire|plumbing|mechanical|controls|elevator|security|"
+    r"camera_anpr|wim_sensor|plc_cabinet|fiber_link|rf_system|earthing|other)$"
+)
 _SYSTEM_STATUS_PATTERN = r"^(not_started|in_progress|tests_complete|commissioned)$"
 _KIND_PATTERN = r"^(prefunctional|functional)$"
 _ITEM_STATUS_PATTERN = r"^(pending|pass|fail|na)$"
@@ -260,6 +263,7 @@ class IssueResponse(BaseModel):
     status: str = "open"
     resolution: str | None = None
     raised_by: str | None = None
+    ncr_id: UUID | None = None
     closed_by: str | None = None
     closed_at: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict, validation_alias="metadata_")

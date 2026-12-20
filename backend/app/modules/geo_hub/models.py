@@ -54,6 +54,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.station_location import STATION_CHAINAGE_CHECK, STATION_GPS_CHECK
 from app.database import GUID, Base
 
 # ── GeoAnchor ────────────────────────────────────────────────────────────
@@ -815,6 +816,9 @@ class SurveyCapture(Base):
     __tablename__ = "oe_geo_survey_capture"
     __table_args__ = (
         Index("ix_oe_geo_survey_capture_project_date", "project_id", "captured_on"),
+        Index("ix_oe_geo_survey_capture_project_station", "project_id", "station_chainage_m"),
+        CheckConstraint(STATION_CHAINAGE_CHECK, name="ck_oe_geo_survey_capture_station"),
+        CheckConstraint(STATION_GPS_CHECK, name="ck_oe_geo_survey_capture_gps"),
         CheckConstraint(
             "(kind = 'orthophoto' AND overlay_id IS NOT NULL AND scan_id IS NULL)"
             " OR (kind = 'point_cloud' AND scan_id IS NOT NULL AND overlay_id IS NULL)"
@@ -831,6 +835,9 @@ class SurveyCapture(Base):
     platform: Mapped[str] = mapped_column(String(16), nullable=False, default="drone", server_default="drone")
     captured_on: Mapped[date] = mapped_column(Date, nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    station_chainage_m: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+    latitude: Mapped[Decimal | None] = mapped_column(Numeric(10, 7), nullable=True)
+    longitude: Mapped[Decimal | None] = mapped_column(Numeric(10, 7), nullable=True)
     overlay_id: Mapped[uuid.UUID | None] = mapped_column(
         GUID(), ForeignKey("oe_geo_hub_raster_overlay.id", ondelete="CASCADE"), nullable=True
     )

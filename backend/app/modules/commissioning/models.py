@@ -186,6 +186,9 @@ class CxIssue(Base):
     )
     resolution: Mapped[str | None] = mapped_column(Text, nullable=True)
     raised_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    ncr_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("oe_ncr_ncr.id", ondelete="RESTRICT"), nullable=True, unique=True
+    )
     closed_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     closed_at: Mapped[str | None] = mapped_column(String(32), nullable=True)
     metadata_: Mapped[dict] = mapped_column(  # type: ignore[assignment]

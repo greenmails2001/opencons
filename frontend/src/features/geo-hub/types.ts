@@ -3,6 +3,8 @@
  * TS types mirroring backend/app/modules/geo_hub/schemas.py.
  */
 
+import type { StationLocation } from '@/shared/ui/StationLocationEditor';
+
 export type GeoSourceKind =
   | 'bim_model'
   | 'federation'
@@ -393,7 +395,7 @@ export interface SurveyFinding {
 }
 
 /** Mirrors backend ``SurveyCaptureResponse``. */
-export interface SurveyCapture {
+export interface SurveyCapture extends StationLocation {
   id: string;
   project_id: string;
   kind: SurveyKind;

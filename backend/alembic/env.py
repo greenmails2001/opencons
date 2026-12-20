@@ -303,6 +303,9 @@ def _bootstrap_fresh_db(connection: sa.engine.Connection) -> None:
     data.
     """
     Base.metadata.create_all(bind=connection, checkfirst=True)
+    from app.modules.quality_concept.test_report_ddl import install_test_report_guards
+
+    install_test_report_guards(connection)
 
 
 def run_migrations_offline() -> None:

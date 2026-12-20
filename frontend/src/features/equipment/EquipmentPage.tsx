@@ -48,7 +48,7 @@ import { PageHeader } from '@/shared/ui/PageHeader';
 import { TabBar } from '@/shared/ui/TabBar';
 import { TruncationNotice } from '@/shared/ui/TruncationNotice';
 import { useToastStore } from '@/stores/useToastStore';
-import { getErrorMessage } from '@/shared/lib/api';
+import { ApiError, getErrorMessage } from '@/shared/lib/api';
 import {
   listEquipment,
   getEquipment,
@@ -78,6 +78,8 @@ import {
   type DamageSeverity,
   type Ownership,
   type CreateEquipmentPayload,
+  type CalibrationStatus,
+  type ITSProfile,
   type MaintenanceWorkOrder as ApiWorkOrder,
   type Inspection as ApiInspection,
   type DamageReport as ApiDamage,
@@ -88,6 +90,7 @@ import { WorkOrderFormModal } from './modals/WorkOrderFormModal';
 import { InspectionFormModal } from './modals/InspectionFormModal';
 import { DamageReportFormModal } from './modals/DamageReportFormModal';
 import { TypeFormModal } from './modals/TypeFormModal';
+import { CalibrationBadge, ITSCalibrationFilter, ITSProfileDetails, ITSProfileFields } from './components/ITSProfileFields';
 import { RequiredCertificatesInput } from './components/RequiredCertificatesInput';
 import { EquipmentHealthDashboard } from './components/EquipmentHealthDashboard';
 import { FleetOptimizationPanel } from './components/FleetOptimizationPanel';
@@ -308,18 +311,21 @@ export function EquipmentPage() {
     return (EQUIPMENT_TAB_IDS as readonly string[]).includes(wanted ?? '') ? (wanted as PageTab) : 'assets';
   });
   const [search, setSearch] = useState('');
+  const [calibrationFilter, setCalibrationFilter] = useState<CalibrationStatus | ''>('');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [ownershipFilter, setOwnershipFilter] = useState<string>('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
   const eqQ = useQuery({
-    queryKey: ['equipment', 'list', statusFilter, ownershipFilter],
+    queryKey: ['equipment', 'list', statusFilter, ownershipFilter, search.trim(), calibrationFilter],
     queryFn: () =>
       listEquipment({
         limit: 200,
         status: statusFilter || undefined,
         ownership: ownershipFilter || undefined,
+        search: search.trim() || undefined,
+        calibration_status: calibrationFilter || undefined,
       }),
   });
 
@@ -344,39 +350,13 @@ export function EquipmentPage() {
     return best;
   }, [eqQ.data]);
 
-  const filtered = useMemo(() => {
-    const items = eqQ.data?.items ?? [];
-    const s = search.toLowerCase();
-    if (!s) return items;
-    return items.filter(
-      (it) =>
-        it.code.toLowerCase().includes(s) ||
-        it.name.toLowerCase().includes(s) ||
-        (it.manufacturer || '').toLowerCase().includes(s) ||
-        (it.model || '').toLowerCase().includes(s) ||
-        (it.serial || '').toLowerCase().includes(s),
-    );
-  }, [eqQ.data, search]);
-
-  /* `total` counts the rows the query matched, and the status and ownership
-     selects are sent to the server, which applies them before it counts. So
-     while either is set the number describes that query rather than the fleet,
-     and an answer to a question nobody asked cannot be used to say the fleet
-     is empty. The search box is deliberately not part of this test: it filters
-     the loaded page here rather than travelling to the server, so it leaves
-     `total` alone, and a zero total with neither select set really does mean
-     an empty register. */
-  const registerMayHold =
-    (eqQ.data?.total ?? 0) > 0 || Boolean(statusFilter) || Boolean(ownershipFilter);
-
-  /* Wider than the test above, on purpose. Anything that narrowed what reached
-     the screen is worth offering to undo, including the search that left
-     `total` untouched. */
-  const filtersActive = Boolean(search.trim() || statusFilter || ownershipFilter);
+  const filtered = eqQ.data?.items ?? [];
+  const filtersActive = Boolean(search.trim() || statusFilter || ownershipFilter || calibrationFilter);
   const clearFilters = () => {
     setSearch('');
     setStatusFilter('');
     setOwnershipFilter('');
+    setCalibrationFilter('');
   };
 
   // Module Insights - reads the loaded fleet register (charts, KPIs). Kept
@@ -508,6 +488,7 @@ export function EquipmentPage() {
             type="text"
             placeholder={t('common.search', { defaultValue: 'Search…' })}
             value={search}
+            maxLength={255}
             onChange={(e) => setSearch(e.target.value)}
             className={clsx(inputCls, 'pl-8')}
           />
@@ -542,14 +523,10 @@ export function EquipmentPage() {
             </option>
           ))}
         </select>
+        <ITSCalibrationFilter value={calibrationFilter} onChange={setCalibrationFilter} />
       </div>
 
       <Card padding="none">
-        {/* Driven by the SERVER page, not by `filtered`. The search box narrows
-            what is on screen and cannot reach the units the server withheld, so
-            a search that finds nothing in the first 200 still has to say the
-            register was only partly read. The status and ownership selects do
-            travel to the server, and `total` counts what they filtered to. */}
         {eqQ.data && <TruncationNotice page={eqQ.data} className="px-4 pt-3" />}
         {eqQ.isLoading ? (
           <div className="p-4">
@@ -570,16 +547,7 @@ export function EquipmentPage() {
             }}
           />
         ) : filtered.length === 0 ? (
-          /* "No equipment yet" is a claim about the register, not about what
-             reached the screen. A search matching none of the loaded page, and
-             units the server withheld past that page, both leave `filtered`
-             empty while the register holds hundreds: the invitation to register
-             a first asset then sits directly beneath a notice reading 200 of
-             340. The count alone is no better, because the two selects are
-             applied by the server before it counts and so can drive it to zero
-             on a full fleet. Only `registerMayHold` separates the cases, and it
-             says why. */
-          registerMayHold ? (
+          filtersActive ? (
             <EmptyState
               icon={<Truck size={22} />}
               title={t('common.no_results', { defaultValue: 'No results found' })}
@@ -659,6 +627,7 @@ function AssetTable({
             <th>
               {t('equipment.col_location', { defaultValue: 'Location' })}
             </th>
+            <th>{t('equipment.its.calibration_expiry')}</th>
             <th className="text-right">
               {t('equipment.col_hours', { defaultValue: 'Hours' })}
             </th>
@@ -693,18 +662,19 @@ function AssetTable({
                 </Badge>
               </td>
               <td className="text-xs text-content-secondary">
-                {r.location_lat !== null &&
-                r.location_lng !== null &&
-                r.location_lat !== undefined &&
-                r.location_lng !== undefined ? (
+                {r.its?.station_chainage_m != null && (
+                  <div>{t('survey.setting_out.col.chainage')} {r.its.station_chainage_m}</div>
+                )}
+                {(r.its?.latitude ?? r.location_lat) != null && (r.its?.longitude ?? r.location_lng) != null && (
                   <span className="inline-flex items-center gap-1">
                     <MapPin size={12} className="text-content-tertiary" />
-                    {fmtFixed(r.location_lat, 2)}, {fmtFixed(r.location_lng, 2)}
+                    {fmtFixed(toNum(r.its?.latitude ?? r.location_lat), r.its?.latitude != null ? 5 : 2)}, {' '}
+                    {fmtFixed(toNum(r.its?.longitude ?? r.location_lng), r.its?.longitude != null ? 5 : 2)}
                   </span>
-                ) : (
-                  '—'
                 )}
+                {r.its?.station_chainage_m == null && (r.its?.latitude ?? r.location_lat) == null && '—'}
               </td>
+              <td>{r.its ? <CalibrationBadge profile={r.its} /> : '—'}</td>
               <td className="text-right text-xs tabular-nums">
                 {fmtFixed(toNum(r.hour_meter), 0)} h
               </td>
@@ -974,6 +944,8 @@ function DetailDrawer({ id, onClose }: { id: string; onClose: () => void }) {
                 value={`${fmtFixed(toNum(eq.hour_meter), 0)} h`}
               />
             </div>
+
+            {eq.its && <ITSProfileDetails profile={eq.its} serial={eq.serial} />}
 
             {dashQ.data?.blocked && (
               <div
@@ -2445,6 +2417,7 @@ interface EquipmentFormState {
   manufacturer: string;
   model: string;
   serial: string;
+  its: ITSProfile | null;
   ownership: Ownership;
   status: EquipmentStatus;
   year: string;                   // text input — empty = unset
@@ -2476,6 +2449,7 @@ function _toFormState(eq: Equipment | undefined): EquipmentFormState {
     manufacturer: eq?.manufacturer ?? '',
     model: eq?.model ?? '',
     serial: eq?.serial ?? '',
+    its: eq?.its ?? null,
     ownership: (eq?.ownership ?? 'owned') as Ownership,
     status: (eq?.status ?? 'active') as EquipmentStatus,
     year: eq?.year ? String(eq.year) : '',
@@ -2514,7 +2488,20 @@ function _toPayload(
     type_code: form.type_code.trim() || 'other',
     manufacturer: toOptStr(form.manufacturer),
     model: toOptStr(form.model),
-    serial: toOptStr(form.serial),
+    serial: toOptStr(form.serial) ?? null,
+    its: form.its
+      ? {
+          kind: form.its.kind,
+          mac_address: toOptStr(form.its.mac_address ?? '') ?? null,
+          ip_address: toOptStr(form.its.ip_address ?? '') ?? null,
+          co_reference: toOptStr(form.its.co_reference ?? '') ?? null,
+          cq_reference: toOptStr(form.its.cq_reference ?? '') ?? null,
+          calibration_expires_on: form.its.calibration_expires_on || null,
+          station_chainage_m: form.its.station_chainage_m || null,
+          latitude: form.its.latitude || null,
+          longitude: form.its.longitude || null,
+        }
+      : null,
     year: toOptNum(form.year),
     ownership: form.ownership,
     status: form.status,
@@ -2611,7 +2598,7 @@ function EquipmentFormModal({
             const after = newRecord[k];
             const same = Array.isArray(before) && Array.isArray(after)
               ? before.join(' ') === after.join(' ')
-              : before === after;
+              : k === 'its' ? JSON.stringify(before) === JSON.stringify(after) : before === after;
             if (!same) {
               diffRecord[k] = newRecord[k];
             }
@@ -2643,7 +2630,12 @@ function EquipmentFormModal({
       qc.invalidateQueries({ queryKey: ['equipment'] });
       onClose();
     } catch (err) {
-      addToast({ type: 'error', title: getErrorMessage(err) });
+      const detail = err instanceof ApiError && typeof err.body === 'object' && err.body !== null && 'detail' in err.body
+        ? err.body.detail
+        : null;
+      const duplicateMac = typeof detail === 'object' && detail !== null && 'code' in detail
+        && detail.code === 'equipment.its.mac_conflict';
+      addToast({ type: 'error', title: duplicateMac ? t('equipment.its.mac_conflict') : getErrorMessage(err) });
     } finally {
       setBusy(false);
     }
@@ -2799,6 +2791,8 @@ function EquipmentFormModal({
               </div>
             </div>
           </section>
+
+          <ITSProfileFields profile={form.its} onChange={(profile) => set('its', profile)} />
 
           {/* ── Section: Lifecycle ──────────────────────────────── */}
           <section>

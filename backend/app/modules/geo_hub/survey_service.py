@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.events import event_bus
 from app.core.i18n import get_locale
+from app.core.station_location import StationLocationFields
 from app.modules.geo_hub import survey_logic as logic
 from app.modules.geo_hub.geotiff_sniff import GeoTiffError, GeoTiffMeta, sniff_geotiff
 from app.modules.geo_hub.models import SurveyCapture, SurveyObservation
@@ -159,6 +160,7 @@ class SurveyService:
         platform: str,
         name: str | None,
         payload: dict[str, Any] | None,
+        location: StationLocationFields | None = None,
     ) -> SurveyCaptureResponse:
         project = await self._project(project_id, payload)
         if not (filename or "").lower().endswith((".tif", ".tiff")):
@@ -175,6 +177,10 @@ class SurveyService:
             )
 
         cap = self._build_capture(project, "orthophoto", platform, captured_on, name or filename, payload)
+        if location is not None:
+            cap.station_chainage_m = location.station_chainage_m
+            cap.latitude = location.latitude
+            cap.longitude = location.longitude
         self._apply_meta(cap, meta, filename)
         results = await self._findings_for(project, cap)
         if self._errors(results):
@@ -238,6 +244,9 @@ class SurveyService:
             payload,
         )
         cap.scan_id = scan.id
+        cap.station_chainage_m = data.station_chainage_m
+        cap.latitude = data.latitude
+        cap.longitude = data.longitude
         cap.crs_epsg = scan.crs_epsg
         cap.bbox_min_lat, cap.bbox_min_lon = scan.bbox_min_lat, scan.bbox_min_lon
         cap.bbox_max_lat, cap.bbox_max_lon = scan.bbox_max_lat, scan.bbox_max_lon
@@ -325,13 +334,21 @@ class SurveyService:
     # ── read / update / delete ──────────────────────────────────────────
 
     async def list_captures(
-        self, project_id: uuid.UUID, payload: dict[str, Any] | None, *, offset: int = 0, limit: int = 200
+        self,
+        project_id: uuid.UUID,
+        payload: dict[str, Any] | None,
+        *,
+        offset: int = 0,
+        limit: int = 200,
+        station_chainage_m: Decimal | None = None,
     ) -> SurveyCaptureListResponse:
         await self._project(project_id, payload)
-        rows = await self.captures.list_for_project(project_id, offset=offset, limit=limit)
+        rows = await self.captures.list_for_project(
+            project_id, offset=offset, limit=limit, station_chainage_m=station_chainage_m
+        )
         return SurveyCaptureListResponse(
             items=[self._response(r, []) for r in rows],
-            total=await self.captures.count_for_project(project_id),
+            total=await self.captures.count_for_project(project_id, station_chainage_m=station_chainage_m),
             offset=offset,
             limit=limit,
         )
@@ -347,6 +364,7 @@ class SurveyService:
         cap = await self.get_capture(capture_id, payload)
         project = await self._project(cap.project_id, payload)
         fields = data.model_dump(exclude_unset=True, exclude_none=True)
+        fields.update(data.model_dump(exclude_unset=True, include={"station_chainage_m", "latitude", "longitude"}))
         # Judge the new date before touching the row, so a refused edit leaves the session clean.
         results = await self._findings_for(project, cap, fields.get("captured_on"))
         if self._errors(results):

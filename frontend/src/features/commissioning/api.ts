@@ -28,6 +28,12 @@ export type CxSystemType =
   | 'controls'
   | 'elevator'
   | 'security'
+  | 'camera_anpr'
+  | 'wim_sensor'
+  | 'plc_cabinet'
+  | 'fiber_link'
+  | 'rf_system'
+  | 'earthing'
   | 'other';
 
 export type ChecklistKind = 'prefunctional' | 'functional';

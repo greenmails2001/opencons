@@ -67,6 +67,7 @@ DEFAULT_DOSSIER_CONFIG: dict[str, Any] = {
     "require_signed_acceptance": True,
     # Bound evidence of required categories is verified by a manager.
     "require_verified_evidence": False,
+    "strict_release": False,
     # Lifetime of the share link a webhook, connector or email delivery carries.
     "share_expires_in_days": 30,
 }
@@ -77,6 +78,7 @@ _BOOL_KEYS = (
     "require_commissioning_complete",
     "require_signed_acceptance",
     "require_verified_evidence",
+    "strict_release",
 )
 _CATEGORY_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 

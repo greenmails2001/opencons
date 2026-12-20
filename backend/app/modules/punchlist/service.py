@@ -153,11 +153,14 @@ def verification_refusal(item: PunchItem, user_id: str, *, policy: str) -> str |
         was never resolved, ``"same_user"`` when the verifier resolved it
         themselves, None when verification may go ahead.
     """
-    if policy == "verify_permission":
+    is_critical = getattr(item, "priority", None) == "critical"
+    if policy == "verify_permission" and not is_critical:
         return None
     if item.status != "resolved":
         return "resolve_first"
     resolved_by = (getattr(item, "metadata_", None) or {}).get("resolved_by")
+    if is_critical and not resolved_by:
+        return "resolve_first"
     if resolved_by and resolved_by == user_id:
         return "same_user"
     return None

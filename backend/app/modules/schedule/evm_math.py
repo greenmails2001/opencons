@@ -31,7 +31,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 # The trim applied when the caller does not say what currency the amounts are
 # in. Four places is deliberately FINER than every currency in the registry
@@ -49,6 +49,16 @@ def _q(value: Decimal, quantum: Decimal) -> Decimal:
     return value.quantize(quantum)
 
 
+EvmMethod = Literal["linear", "milestone", "zero_hundred"]
+
+
+@dataclass(frozen=True)
+class EvmMilestone:
+    weight: Decimal
+    planned_on: date | None
+    completed_on: date | None
+
+
 @dataclass(frozen=True)
 class EvmCostRow:
     """Minimal cost-loaded view of one activity for the EVM rollup.
@@ -63,6 +73,9 @@ class EvmCostRow:
     cost_planned: Decimal | None
     cost_actual: Decimal | None
     progress_pct: str | None
+    method: EvmMethod = "linear"
+    completed_on: date | None = None
+    milestones: tuple[EvmMilestone, ...] = ()
 
 
 @dataclass
@@ -221,6 +234,30 @@ def planned_value_decimal(
     return bac * (Decimal(elapsed) / Decimal(duration))
 
 
+def measurement_values(row: EvmCostRow, as_of_date: date) -> tuple[Decimal, Decimal]:
+    """Return cumulative PV and EV for an activity at the reporting date."""
+    bac = row.cost_planned or Decimal(0)
+    if row.method == "zero_hundred":
+        planned_on = _parse_iso(row.end_date)
+        return (
+            bac if planned_on is not None and planned_on <= as_of_date else Decimal(0),
+            bac if row.completed_on is not None and row.completed_on <= as_of_date else Decimal(0),
+        )
+    if row.method == "milestone":
+        total = sum((m.weight for m in row.milestones), Decimal(0))
+        if total > 0:
+            planned = sum(m.weight for m in row.milestones if m.planned_on is not None and m.planned_on <= as_of_date)
+            earned = sum(
+                m.weight for m in row.milestones if m.completed_on is not None and m.completed_on <= as_of_date
+            )
+            return bac * planned / total, bac * earned / total
+        return Decimal(0), Decimal(0)
+    return (
+        planned_value_decimal(row.start_date, row.end_date, bac, as_of_date),
+        bac * coerce_progress_decimal(row.progress_pct) / _HUNDRED,
+    )
+
+
 def compute_evm_summary(
     rows: list[EvmCostRow],
     as_of_date: date,
@@ -266,9 +303,7 @@ def compute_evm_summary(
         ac = row.cost_actual if row.cost_actual is not None else Decimal("0")
         if row.cost_planned is not None or row.cost_actual is not None:
             any_cost = True
-        progress = coerce_progress_decimal(row.progress_pct)
-        pv = planned_value_decimal(row.start_date, row.end_date, bac, as_of_date)
-        ev = bac * (progress / _HUNDRED) if bac else Decimal("0")
+        pv, ev = measurement_values(row, as_of_date)
         total_pv += pv
         total_ev += ev
         total_ac += ac

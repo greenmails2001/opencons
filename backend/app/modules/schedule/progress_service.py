@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal
 
 from fastapi import HTTPException, status
@@ -282,13 +283,17 @@ class ScheduleProgressService:
 
     async def create_step(self, activity_id: uuid.UUID, data: StepCreate) -> ProgressStep:
         await self.get_activity(activity_id)
+        if data.completed_on is not None and not data.is_milestone:
+            raise HTTPException(status_code=422, detail="Completion date requires a milestone step")
         step = ProgressStep(
             activity_id=activity_id,
             name=data.name,
             weight=data.weight,
-            percent_complete=data.percent_complete,
+            percent_complete=Decimal(100) if data.completed_on is not None else data.percent_complete,
             sort_order=data.sort_order,
             is_milestone=data.is_milestone,
+            planned_on=data.planned_on,
+            completed_on=data.completed_on,
         )
         self.session.add(step)
         await self.session.flush()
@@ -307,6 +312,16 @@ class ScheduleProgressService:
             step.sort_order = data.sort_order
         if data.is_milestone is not None:
             step.is_milestone = data.is_milestone
+        if "planned_on" in data.model_fields_set:
+            step.planned_on = data.planned_on
+        if "completed_on" in data.model_fields_set:
+            if data.completed_on is not None:
+                if not step.is_milestone:
+                    raise HTTPException(status_code=422, detail="Completion date requires a milestone step")
+                step.percent_complete = Decimal(100)
+            step.completed_on = data.completed_on
+        elif not step.is_milestone or step.percent_complete < 100:
+            step.completed_on = None
         await self.session.flush()
         await self._recompute_from_steps(step.activity_id)
         return step
@@ -417,9 +432,25 @@ class ScheduleProgressService:
         await self.get_schedule(schedule_id)
         activities, _ = await self.base.activity_repo.list_for_schedule(schedule_id, limit=100_000)
 
+        from app.modules.schedule.evm_math import measurement_values
+        from app.modules.schedule.service_4d import activity_evm_row, load_evm_milestones
+
+        try:
+            target = date.fromisoformat(as_of[:10])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Data date must be YYYY-MM-DD") from exc
+        milestones = await load_evm_milestones(self.session, activities)
+        dated_pv = dated_ev = dated_bac = Decimal(0)
         cache: dict[uuid.UUID | None, WorkCalendar] = {}
         rows: list[dict[str, object]] = []
         for act in activities:
+            if getattr(act, "evm_method", None) in {"milestone", "zero_hundred"}:
+                row = activity_evm_row(act, milestones.get(act.id, ()))
+                pv, ev = measurement_values(row, target)
+                dated_pv += pv
+                dated_ev += ev
+                dated_bac += act.cost_planned or Decimal(0)
+                continue
             calendar = await self.resolve_calendar(act.calendar_id, cache)
             rows.append(
                 {
@@ -431,14 +462,14 @@ class ScheduleProgressService:
                 }
             )
 
-        pv = planned_value_at(rows, as_of, lambda row: row["_calendar"])
-        ev = earned_value(rows)
-        bac = budget_at_completion(rows)
+        pv = planned_value_at(rows, as_of, lambda row: row["_calendar"]) + dated_pv
+        ev = earned_value(rows) + dated_ev
+        bac = budget_at_completion(rows) + dated_bac
         return {
             "schedule_id": schedule_id,
             "as_of": as_of,
             "planned_value": pv,
             "earned_value": ev,
             "budget_at_completion": bac,
-            "activity_count": len(rows),
+            "activity_count": len(activities),
         }

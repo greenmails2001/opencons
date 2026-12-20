@@ -13,6 +13,7 @@ import {
   type Page,
 } from '@/shared/lib/api';
 import { documentExportUrl } from '@/shared/lib/documentExport';
+import type { StationLocation } from '@/shared/ui/StationLocationEditor';
 
 export interface HolidayCoverage {
   year: number;
@@ -253,7 +254,11 @@ export type ActivityMoveRequest =
   | { parent_id: string }
   | { to_top_level: true };
 
-export interface Activity {
+export type EvmMethod = 'linear' | 'milestone' | 'zero_hundred';
+
+export interface Activity extends StationLocation {
+  evm_method?: EvmMethod;
+  evm_completed_on?: string | null;
   id: string;
   schedule_id: string;
   parent_id: string | null;
@@ -410,6 +415,16 @@ export interface RiskAnalysisResponse {
  * the dimensionless indices and the CPI-method forecast are `number | null`
  * (`null` when the schedule is not cost-loaded or a denominator is zero).
  */
+export interface ScheduleEvmCurve {
+  currency: string;
+  s_curve_data: Array<{
+    date: string;
+    planned_value: string;
+    earned_value: string;
+    actual_cost: string;
+  }>;
+}
+
 export interface EvmSummary {
   schedule_id: string;
   as_of_date: string;
@@ -789,6 +804,8 @@ export interface ActivityProgressState {
 }
 
 export interface ActivityStep {
+  planned_on?: string | null;
+  completed_on?: string | null;
   id: string;
   activity_id: string;
   name: string;
@@ -1362,6 +1379,12 @@ export const scheduleApi = {
         asOfDate ? `?as_of_date=${encodeURIComponent(asOfDate)}` : ''
       }`,
     ),
+  getEvmCurve: (scheduleId: string, asOfDate?: string) =>
+    apiGet<ScheduleEvmCurve>(
+      `/v2/schedules/${encodeURIComponent(scheduleId)}/dashboard${
+        asOfDate ? `?as_of_date=${encodeURIComponent(asOfDate)}` : ''
+      }`,
+    ),
   /** 4D element-status snapshot for a schedule at a data date (v2 surface). */
   getSnapshot: (scheduleId: string, params?: { asOfDate?: string; modelVersionId?: string }) => {
     const qs = new URLSearchParams();
@@ -1527,7 +1550,7 @@ export const scheduleApi = {
   /** Add a weighted progress step to an activity. */
   createStep: (
     activityId: string,
-    data: { name?: string; weight?: number; percent_complete?: number; is_milestone?: boolean; sort_order?: number },
+    data: Partial<Omit<ActivityStep, "id" | "activity_id">>,
   ) =>
     apiPost<ActivityStep, typeof data>(
       `/v1/schedule/activities/${encodeURIComponent(activityId)}/steps/`,
@@ -1536,7 +1559,7 @@ export const scheduleApi = {
   /** Edit a weighted progress step (recomputes the parent activity). */
   updateStep: (
     stepId: string,
-    data: { name?: string; weight?: number; percent_complete?: number; is_milestone?: boolean; sort_order?: number },
+    data: Partial<Omit<ActivityStep, "id" | "activity_id">>,
   ) => apiPatch<ActivityStep, typeof data>(`/v1/schedule/steps/${encodeURIComponent(stepId)}/`, data),
   /** Delete a weighted progress step (recomputes the parent activity). */
   deleteStep: (stepId: string) => apiDelete(`/v1/schedule/steps/${encodeURIComponent(stepId)}/`),

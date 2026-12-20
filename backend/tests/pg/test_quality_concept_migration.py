@@ -59,6 +59,7 @@ def _load(name: str):
 
 
 _rev = _load("v75_quality_concept")
+_its_rev = _load("itsqa01_test_approvals")
 COLUMNS = [(t, c) for t, c, _ in _rev._COLUMNS]
 
 
@@ -115,12 +116,27 @@ async def test_revision_reproduces_the_model_schema_down_and_up() -> None:
         assert set(TABLES) <= from_models["tables"]
         assert set(from_models["links"]) == set(COLUMNS)
         async with engine.begin() as conn:
+            await conn.run_sync(_run, _its_rev.downgrade)
             await conn.run_sync(_run, _rev.downgrade)
             down = await conn.run_sync(_reflect)
         async with engine.begin() as conn:
             await conn.run_sync(_run, _rev.upgrade)
+            await conn.run_sync(_run, _its_rev.upgrade)
             up = await conn.run_sync(_reflect)
+            triggers = set(
+                (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT tgname FROM pg_trigger WHERE NOT tgisinternal "
+                            "AND tgrelid = to_regclass('oe_qconcept_stage_test_report')"
+                        )
+                    )
+                ).scalars()
+            )
 
+    assert qm.StageTestReport.__tablename__ not in down["tables"]
+    assert qm.StageTestReport.__tablename__ in up["tables"]
+    assert triggers == {"guard_stage_test_report", "supersede_stage_test_report"}
     assert not set(TABLES) & down["tables"]
     assert down["links"] == {}
     assert up["links"] == from_models["links"]

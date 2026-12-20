@@ -6,8 +6,10 @@
 // money is rendered through shared/lib/money.ts to honour the Decimal-as-string
 // wire contract.
 
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
+import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { TrendingUp, Wallet, Activity as ActivityIcon, Gauge, Target, AlertTriangle } from 'lucide-react';
 import { Card, StatCard, Badge, SkeletonText, RecoveryCard } from '@/shared/ui';
 import { formatCurrency, toNum } from '@/shared/lib/money';
@@ -29,13 +31,43 @@ function healthVariant(health: EvmHealth): 'success' | 'neutral' | 'error' {
   return 'neutral';
 }
 
+function evmChartDate(timestamp: number): string {
+  return new Date(timestamp).toLocaleDateString(undefined, { timeZone: 'UTC', month: 'short', day: 'numeric' });
+}
+
 export function EvmPanel({ scheduleId, asOfDate, currency }: EvmPanelProps) {
+  const { t } = useTranslation();
+  const [selectedDate, setSelectedDate] = useState('');
+
+  return (
+    <div className="mt-4">
+      <label className="inline-flex flex-wrap items-center gap-2 text-sm text-content-secondary">
+        {t('schedule.data_date')}
+        <input
+          type="date"
+          className="oe-input"
+          value={selectedDate}
+          onChange={(event) => setSelectedDate(event.target.value)}
+        />
+      </label>
+      <EvmResults scheduleId={scheduleId} asOfDate={selectedDate || asOfDate} currency={currency} />
+    </div>
+  );
+}
+
+function EvmResults({ scheduleId, asOfDate, currency }: EvmPanelProps) {
   const { t } = useTranslation();
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['schedule', scheduleId, 'evm', asOfDate ?? 'today'],
     queryFn: () => scheduleApi.getEvmSummary(scheduleId, asOfDate),
     enabled: Boolean(scheduleId),
+  });
+
+  const curve = useQuery({
+    queryKey: ['schedule', scheduleId, 'evm-curve', data?.as_of_date],
+    queryFn: () => scheduleApi.getEvmCurve(scheduleId, data?.as_of_date),
+    enabled: Boolean(data?.has_cost_data),
   });
 
   if (isLoading) {
@@ -142,6 +174,38 @@ export function EvmPanel({ scheduleId, asOfDate, currency }: EvmPanelProps) {
           sub={t('schedule.evm.bac_sub', { defaultValue: 'Total planned cost' })}
         />
       </div>
+
+      <section className="mt-4" aria-label={t('costmodel.s_curve')}>
+        <h4 className="oe-card-title mb-2">{t('costmodel.s_curve')}</h4>
+        {curve.isLoading && <SkeletonText lines={4} />}
+        {curve.isError && <RecoveryCard error={curve.error} onRetry={() => curve.refetch()} />}
+        {curve.data?.s_curve_data.length ? (
+          <div className="h-72 min-w-0">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart
+                data={curve.data.s_curve_data.map((point) => ({
+                  day: Date.parse(point.date),
+                  pv: toNum(point.planned_value),
+                  ev: toNum(point.earned_value),
+                  ac: toNum(point.actual_cost),
+                }))}
+              >
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="day" type="number" domain={['dataMin', 'dataMax']} tickFormatter={evmChartDate} />
+                <YAxis tickFormatter={(value: number) => new Intl.NumberFormat(undefined, { notation: 'compact' }).format(value)} />
+                <Tooltip
+                  labelFormatter={(value) => evmChartDate(Number(value))}
+                  formatter={(value) => formatCurrency(Number(value), curve.data?.currency || currency)}
+                />
+                <Legend />
+                <Line type="stepAfter" dataKey="pv" name={t('schedule.evm.pv')} stroke="#2563eb" dot={false} strokeWidth={2} />
+                <Line type="stepAfter" dataKey="ev" name={t('schedule.evm.ev')} stroke="#0d9785" dot={false} strokeWidth={2} />
+                <Line type="linear" dataKey="ac" name={t('schedule.evm.ac')} stroke="#b76705" dot={false} strokeWidth={2} />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        ) : curve.data ? <p className="text-xs text-content-secondary">{t('costmodel.no_s_curve')}</p> : null}
+      </section>
 
       {/* SPI / CPI performance indices */}
       <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">

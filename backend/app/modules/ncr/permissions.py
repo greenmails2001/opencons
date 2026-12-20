@@ -13,6 +13,7 @@ def register_ncr_permissions() -> None:
             "ncr.create": Role.EDITOR,
             "ncr.read": Role.VIEWER,
             "ncr.update": Role.EDITOR,
+            "ncr.verify": Role.MANAGER,
             "ncr.delete": Role.MANAGER,
         },
     )

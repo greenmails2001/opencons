@@ -50,8 +50,10 @@ from app.modules.quality_concept.models import (
     ExpertReportPlan,
     PreservationSurvey,
     ProofRequirement,
+    StageProgress,
 )
 from app.modules.quality_concept.service import ProjectFacts, QualityConceptService
+from app.modules.quality_concept.stage_tests import StageTestService
 
 router = APIRouter(tags=["quality_concept"])
 
@@ -1152,6 +1154,67 @@ async def record_result(
     out = await _one_progress(svc, project_id, row)
     await session.commit()
     return out
+
+
+@router.get(P + "/stage-progress/{row_id}/test-reports", dependencies=[READ])
+async def list_test_reports(
+    project_id: uuid.UUID, row_id: uuid.UUID, session: SessionDep, user_id: CurrentUserId, payload: CurrentUserPayload
+) -> dict[str, Any]:
+    svc = await _project_service(project_id, user_id, session, payload)
+    row = await _run(svc.get_row(StageProgress, project_id, row_id))
+    tests = StageTestService(svc)
+    stage = await _run(tests.stage(row))
+    equipment_type, criteria = await _run(tests.criteria(row, stage))
+    reports = await tests.history(row_id)
+    latest = reports[0] if reports else None
+    user = _uid(user_id)
+    editable = svc.ctx.caller.edit
+    can_review = bool(latest and editable and tests.can_review(stage, user, latest.created_by))
+    author = bool(latest and editable and latest.created_by == user)
+    return {
+        "equipment_type": equipment_type,
+        "criteria": criteria,
+        "items": [_row(report) for report in reports],
+        "can_draft": bool(
+            row.state == "in_test"
+            and editable
+            and (author and latest.state == "draft" if latest else criteria)
+        ),
+        "can_submit": bool(author and latest and latest.state == "draft"),
+        "can_review": bool(can_review and latest and latest.state == "submitted"),
+        "can_approve": bool(
+            can_review and latest and latest.state == "reviewed" and latest.verdict == "passed"
+            and latest.reviewed_by != user
+        ),
+        "can_revise": bool(
+            (author or can_review) and latest
+            and (latest.state == "approved" or (latest.state == "reviewed" and latest.verdict == "failed"))
+        ),
+    }
+
+
+@router.put(P + "/stage-progress/{row_id}/test-reports", dependencies=[EDIT])
+async def save_test_report(
+    project_id: uuid.UUID, row_id: uuid.UUID, body: s.StageTestDraftIn, session: SessionDep,
+    user_id: CurrentUserId, payload: CurrentUserPayload,
+) -> dict[str, Any]:
+    svc = await _project_service(project_id, user_id, session, payload)
+    row = await _run(svc._progress(project_id, row_id))
+    result = _row(await _run(StageTestService(svc).draft(row, body.measurements, _uid(user_id))))
+    await session.commit()
+    return result
+
+
+@router.post(P + "/stage-progress/{row_id}/test-reports/action", dependencies=[EDIT])
+async def test_report_action(
+    project_id: uuid.UUID, row_id: uuid.UUID, body: s.StageTestActionIn, session: SessionDep,
+    user_id: CurrentUserId, payload: CurrentUserPayload,
+) -> dict[str, Any]:
+    svc = await _project_service(project_id, user_id, session, payload)
+    row = await _run(svc._progress(project_id, row_id))
+    result = _row(await _run(StageTestService(svc).act(row, body, _uid(user_id))))
+    await session.commit()
+    return result
 
 
 @router.post(P + "/stage-progress/{row_id}/request-release", status_code=201, dependencies=[EDIT])

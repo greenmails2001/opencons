@@ -19,7 +19,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.core.money import read_written_amount
-from app.dependencies import CurrentUserId, RequirePermission, SessionDep, verify_project_access
+from app.dependencies import CurrentUserId, CurrentUserPayload, RequirePermission, SessionDep, verify_project_access
 from app.modules.ncr.schemas import (
     NCRCreate,
     NCRListResponse,
@@ -168,12 +168,15 @@ async def update_ncr(
     data: NCRUpdate,
     session: SessionDep,
     user_id: CurrentUserId = None,  # type: ignore[assignment]
+    payload: CurrentUserPayload = None,  # type: ignore[assignment]
     _perm: None = Depends(RequirePermission("ncr.update")),
     service: NCRService = Depends(_get_service),
 ) -> NCRResponse:
     """Update a non-conformance report."""
     existing = await service.get_ncr(ncr_id)
     await verify_project_access(existing.project_id, str(user_id), session)
+    if (existing.severity == "critical" or data.severity == "critical") and data.status == "closed":
+        await RequirePermission("ncr.verify")(payload)
     ncr = await service.update_ncr(ncr_id, data, user_id=str(user_id) if user_id else None)
     return _to_response(ncr)
 
@@ -376,6 +379,7 @@ async def close_ncr(
     ncr_id: uuid.UUID,
     session: SessionDep,
     user_id: CurrentUserId = None,  # type: ignore[assignment]
+    payload: CurrentUserPayload = None,  # type: ignore[assignment]
     _perm: None = Depends(RequirePermission("ncr.update")),
     service: NCRService = Depends(_get_service),
 ) -> NCRResponse:
@@ -384,5 +388,7 @@ async def close_ncr(
     # mutating it (ncr.update is a global role, not project-scoped).
     ncr = await service.get_ncr(ncr_id)
     await verify_project_access(ncr.project_id, str(user_id), session)
+    if ncr.severity == "critical":
+        await RequirePermission("ncr.verify")(payload)
     ncr = await service.close_ncr(ncr_id, verified_by=str(user_id) if user_id else None)
     return _to_response(ncr)

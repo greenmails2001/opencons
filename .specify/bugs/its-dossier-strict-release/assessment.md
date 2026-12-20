@@ -1,0 +1,3 @@
+# Bug Assessment: ITS dossier strict release
+
+A controlled project needs CO, CQ, calibration, verified evidence and signed acceptance before releasing a dossier. The generic manager override can assemble a dossier with errors. A prior archive can also be downloaded or delivered after the requirements have changed. Add a per-package strict release control using the native dossier checklist. Keep the default off for existing packages. Enforce it on dossier request, build, delivery and legacy package build, issue and download paths. Preserve archive history. Check refusal even if the requester supplies allow_incomplete.

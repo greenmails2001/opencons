@@ -109,6 +109,8 @@ async def test_the_total_is_the_yards_size_not_the_pages() -> None:
             status: str | None = None,
             type_code: str | None = None,
             ownership: str | None = None,
+            search: str = "",
+            calibration_status: str | None = None,
         ) -> tuple[list[Any], int]:
             captured.update(
                 offset=offset,
@@ -116,6 +118,8 @@ async def test_the_total_is_the_yards_size_not_the_pages() -> None:
                 status=status,
                 type_code=type_code,
                 ownership=ownership,
+                search=search,
+                calibration_status=calibration_status,
             )
             # Two units out of a yard of 340: the case the whole programme is
             # about. A route filling `total` from `len(items)` returns 2.
@@ -128,6 +132,8 @@ async def test_the_total_is_the_yards_size_not_the_pages() -> None:
         status_filter="active",
         type_filter="EXC",
         ownership="owned",
+        search="  EX-01  ",
+        calibration_status="expired",
         service=SimpleNamespace(equipment_repo=_StubRepo()),  # type: ignore[arg-type]
     )
 
@@ -146,6 +152,8 @@ async def test_the_total_is_the_yards_size_not_the_pages() -> None:
     assert captured["status"] == "active"
     assert captured["type_code"] == "EXC"
     assert captured["ownership"] == "owned"
+    assert captured["search"] == "EX-01"
+    assert captured["calibration_status"] == "expired"
 
 
 @pytest.mark.asyncio
