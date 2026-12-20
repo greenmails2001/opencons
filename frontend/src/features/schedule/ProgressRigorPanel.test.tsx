@@ -74,13 +74,13 @@ const PV = {
   activity_count: 1,
 };
 
-function renderPanel() {
+function renderPanel(evmMethod) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <ProgressRigorPanel
         scheduleId="s1"
-        activities={[{ id: 'a1', name: 'Pour slab' }]}
+        activities={[{ id: 'a1', name: 'Pour slab', evm_method: evmMethod }]}
         currency="EUR"
         dataDate="2026-05-08"
       />
@@ -182,3 +182,21 @@ describe('ProgressRigorPanel', () => {
     await waitFor(() => expect(scheduleApi.advanceDataDate).toHaveBeenCalledWith('s1', '2026-05-08'));
   });
 });
+  it('records EVM-only milestone evidence independently of the Units progress method', async () => {
+    scheduleApi.listSteps.mockResolvedValue([{
+      id: 'commissioning', activity_id: 'a1', name: 'Commissioning accepted', weight: 30, percent_complete: 0,
+      is_milestone: true, evm_only: true, planned_on: '2026-05-15', completed_on: null,
+    }]);
+    scheduleApi.updateStep.mockResolvedValue({});
+    renderPanel('milestone');
+
+    expect(await screen.findByLabelText('Budgeted')).toBeInTheDocument();
+    expect(await screen.findByText('EVM milestone evidence')).toBeInTheDocument();
+    const progressReads = scheduleApi.updateProgressTyped.mock.calls.length;
+    const completion = screen.getByLabelText('Completion date for Commissioning accepted');
+    fireEvent.change(completion, { target: { value: '2026-05-16' } });
+    fireEvent.blur(completion);
+
+    await waitFor(() => expect(scheduleApi.updateStep).toHaveBeenCalledWith('commissioning', { completed_on: '2026-05-16' }));
+    expect(scheduleApi.updateProgressTyped).toHaveBeenCalledTimes(progressReads);
+  });

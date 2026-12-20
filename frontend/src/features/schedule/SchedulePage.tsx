@@ -2179,7 +2179,7 @@ export function ScheduleDetail({
               schedule quality, Monte-Carlo risk, or baseline comparison */}
           <div className="mt-6">
             {viewMode === 'evm' ? (
-              <EvmPanel scheduleId={schedule.id} currency={projectCurrency} />
+              <EvmPanel scheduleId={schedule.id} currency={projectCurrency} canEdit={canEditSchedule} />
             ) : viewMode === '4d' ? (
               <Snapshot4DView
                 scheduleId={schedule.id}
@@ -2286,8 +2286,10 @@ export function ScheduleDetail({
                   onAddActivity={() => setShowAddActivity(true)}
                   sectionIds={sectionIds}
                   allActivities={ganttData?.activities}
+                  filteredActivities={filteredActivities}
                   collapsedIds={collapsedIds}
                   onToggleCollapse={toggleCollapse}
+                  currency={projectCurrency}
                 />
               ) : (
                 <GanttChart

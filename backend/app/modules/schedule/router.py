@@ -67,6 +67,7 @@ from app.modules.schedule.schemas import (
     ClearActivitiesResponse,
     CPMCalculateRequest,
     CriticalPathResponse,
+    EvmMethod,
     EvmSummaryResponse,
     GanttData,
     GenerateFromBOQRequest,
@@ -173,8 +174,9 @@ def _normalize_dependencies(deps: list | None) -> list[dict]:
     return result
 
 
-def _activity_to_response(activity: object) -> ActivityResponse:
+def _activity_to_response(activity: object, *, effective_method: EvmMethod | None = None) -> ActivityResponse:
     """Convert an Activity ORM model to an ActivityResponse schema."""
+    method = effective_method or getattr(activity, "evm_method", None) or "linear"
     return ActivityResponse(
         station_chainage_m=getattr(activity, "station_chainage_m", None),
         latitude=getattr(activity, "latitude", None),
@@ -191,8 +193,8 @@ def _activity_to_response(activity: object) -> ActivityResponse:
         progress_pct=_str_to_float(activity.progress_pct),
         status=activity.status,
         activity_type=activity.activity_type,
-        evm_method=getattr(activity, "evm_method", None) or "linear",
-        evm_completed_on=getattr(activity, "evm_completed_on", None),
+        evm_method=method,
+        evm_completed_on=getattr(activity, "evm_completed_on", None) if method == "zero_hundred" else None,
         dependencies=_normalize_dependencies(activity.dependencies),
         resources=activity.resources or [],
         boq_position_ids=activity.boq_position_ids or [],
@@ -461,7 +463,9 @@ async def create_activity(
     # Override body schedule_id with URL path parameter
     data.schedule_id = schedule_id
     activity = await service.create_activity(data, actor_id=str(_user_id))
-    return _activity_to_response(activity)
+    from app.modules.schedule.evm_config_service import effective_evm_method
+
+    return _activity_to_response(activity, effective_method=await effective_evm_method(session, activity))
 
 
 @router.get(
@@ -515,8 +519,11 @@ async def list_activities(
     await _verify_schedule_owner(service, session, schedule_id, _user_id, payload)
     filters = {} if station_chainage_m is None else {"station_chainage_m": station_chainage_m}
     activities, total = await service.list_activities_for_schedule(schedule_id, offset=offset, limit=limit, **filters)
+    from app.modules.schedule.evm_config_service import effective_evm_methods
+
+    methods = await effective_evm_methods(session, schedule_id, activities)
     return ActivityListResponse(
-        items=[_activity_to_response(a) for a in activities],
+        items=[_activity_to_response(a, effective_method=methods[a.id]) for a in activities],
         total=total,
         offset=offset,
         limit=limit,
@@ -759,8 +766,9 @@ async def get_evm_summary(
     from datetime import date as _date
 
     from app.core.money import money_quantum
+    from app.modules.schedule.evm_config_service import evm_config_rows
     from app.modules.schedule.evm_math import compute_evm_summary
-    from app.modules.schedule.service_4d import activity_evm_row, load_evm_milestones, resolve_schedule_currency
+    from app.modules.schedule.service_4d import resolve_schedule_currency
 
     await _verify_schedule_owner(service, session, schedule_id, _user_id, payload)
 
@@ -776,11 +784,10 @@ async def get_evm_summary(
     else:
         target = _date.today()
 
-    activities, _ = await service.list_activities_for_schedule(schedule_id, limit=5000)
-    milestones = await load_evm_milestones(session, activities)
-    rows = [activity_evm_row(a, milestones.get(a.id, ())) for a in activities]
+    activities, _ = await service.list_activities_for_schedule(schedule_id, limit=None)
+    rows = await evm_config_rows(session, schedule_id, activities, target)
     currency = await resolve_schedule_currency(session, schedule_id)
-    summary = compute_evm_summary(rows, target, quantum=money_quantum(currency))
+    summary = compute_evm_summary(list(rows.values()), target, quantum=money_quantum(currency))
     data = summary.to_json()
     return EvmSummaryResponse(
         schedule_id=schedule_id,
@@ -822,10 +829,26 @@ async def update_activity(
     service: ScheduleService = Depends(_get_service),
 ) -> ActivityResponse:
     """Update a schedule activity. Recalculates duration if dates changed."""
+    from datetime import UTC, datetime
+
+    from app.modules.schedule.evm_config_schemas import EvmConfigAction, EvmConfigRequest
+    from app.modules.schedule.evm_config_service import EvmConfigService, effective_evm_method
+
     existing = await service.get_activity(activity_id)
     await _verify_schedule_owner(service, session, existing.schedule_id, _user_id, payload)
+    if data.evm_method is not None and existing.activity_type != "summary":
+        await EvmConfigService(session).execute(
+            existing.schedule_id,
+            _user_id,
+            EvmConfigRequest(
+                action=EvmConfigAction(kind="bulk", activity_ids=[activity_id], method=data.evm_method),
+                as_of_date=datetime.now(UTC).date(),
+            ),
+            trusted_legacy=True,
+        )
+        data = ActivityUpdate.model_validate(data.model_dump(exclude={"evm_method"}, exclude_unset=True))
     activity = await service.update_activity(activity_id, data, actor_id=str(_user_id))
-    return _activity_to_response(activity)
+    return _activity_to_response(activity, effective_method=await effective_evm_method(session, activity))
 
 
 @router.post(
@@ -849,8 +872,10 @@ async def move_activity(
     """
     existing = await service.get_activity(activity_id)
     await _verify_schedule_owner(service, session, existing.schedule_id, _user_id, payload)
-    activity = await service.move_activity(activity_id, data)
-    return _activity_to_response(activity)
+    from app.modules.schedule.evm_config_service import effective_evm_method
+
+    activity = await service.move_activity(activity_id, data, actor_id=str(_user_id))
+    return _activity_to_response(activity, effective_method=await effective_evm_method(session, activity))
 
 
 @router.delete(
@@ -2881,6 +2906,10 @@ router.include_router(_interchange_router)
 from app.modules.schedule.evm_snapshot_router import evm_snapshot_router as _evm_snapshot_router  # noqa: E402
 
 router.include_router(_evm_snapshot_router)
+
+from app.modules.schedule.evm_config_router import evm_config_router  # noqa: E402
+
+router.include_router(evm_config_router)
 
 # Programme baselines B0/B1/... (server-side capture, approval) and the printable
 # Gantt PDF. Same /api/v1/schedule prefix.

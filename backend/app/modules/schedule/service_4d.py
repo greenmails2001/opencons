@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from math import ceil
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,6 +49,9 @@ from app.modules.schedule.models import (
 
 logger = logging.getLogger(__name__)
 
+
+if TYPE_CHECKING:
+    from app.modules.schedule.evm_config_service import EvmConfigReader
 
 # ── Status constants (FR-6.5) ───────────────────────────────────────────
 STATUS_NOT_STARTED = "not_started"
@@ -431,6 +434,7 @@ class ScheduleSnapshotService:
         link resolution of :meth:`snapshot`; every link is resolved once per
         distinct rule/predicate. Money is returned as Decimal-as-string.
         """
+        from app.modules.schedule.evm_config_service import evm_config_rows
         from app.modules.schedule.snapshot_cost import TaskCost, build_cost_snapshot, pick_weights
 
         active = resolver or self._get_resolver()
@@ -465,11 +469,13 @@ class ScheduleSnapshotService:
                 loaded = []
             elements = {str(e.get("stable_id")): e for e in loaded if e.get("stable_id")}
 
-        milestones = await load_evm_milestones(self.session, activities)
+        evm_rows = await evm_config_rows(self.session, schedule_id, activities, as_of_date)
         tasks: list[TaskCost] = []
         has_cost = False
         for a in activities:
-            bac, pv, ev, ac = activity_evm_terms(a, as_of_date, milestones.get(a.id, ()))
+            row = evm_rows[a.id]
+            pv, ev = measurement_values(row, as_of_date)
+            bac, ac = row.cost_planned or Decimal(0), row.cost_actual or Decimal(0)
             if a.cost_planned is not None or a.cost_actual is not None:
                 has_cost = True
             ids = list(dict.fromkeys(ids_by_task.get(a.id, [])))
@@ -793,13 +799,18 @@ class ScheduleDashboardService:
         # way the S-curve does: an activity past its planned end contributes its
         # full cost_planned, one in progress contributes a linear proration over
         # [start, end], and one not yet started contributes nothing.
-        milestones = await load_evm_milestones(self.session, activities)
+        from app.modules.schedule.evm_config_service import build_evm_config_reader
+
+        reader = await build_evm_config_reader(self.session, schedule_id, activities)
+        evm_rows = reader.rows(as_of_date)
         total_pv = Decimal("0")
         total_ev = Decimal("0")
         total_ac = Decimal("0")
         any_cost = False
         for a in activities:
-            bac, pv, ev, ac = activity_evm_terms(a, as_of_date, milestones.get(a.id, ()))
+            row = evm_rows[a.id]
+            pv, ev = measurement_values(row, as_of_date)
+            ac = row.cost_actual or Decimal(0)
             if a.cost_planned is not None or a.cost_actual is not None:
                 any_cost = True
             total_pv += pv
@@ -814,7 +825,7 @@ class ScheduleDashboardService:
             cpi = float(total_ev / total_ac) if total_ac > 0 else None
 
         # ── S-curve (daily samples between project start and as_of) ───
-        s_curve = self._build_s_curve(activities, as_of_date, currency, milestones)
+        s_curve = self._build_s_curve(activities, as_of_date, currency, reader=reader)
 
         # ── WBS breakdown (top-level wbs_code prefix) ─────────────────
         by_wbs: dict[str, WBSBucket] = {}
@@ -826,7 +837,7 @@ class ScheduleDashboardService:
             a_actual = a.cost_actual if a.cost_actual is not None else Decimal("0")
             bucket.planned_value += a_planned
             bucket.actual_cost += a_actual
-            row = activity_evm_row(a, milestones.get(a.id, ()))
+            row = evm_rows[a.id]
             bucket.earned_value += measurement_values(row, as_of_date)[1]
 
         # Roll up progress per WBS as duration-weighted mean.
@@ -885,6 +896,8 @@ class ScheduleDashboardService:
         as_of_date: date,
         currency: str,
         milestones: dict[uuid.UUID, tuple[EvmMilestone, ...]] | None = None,
+        *,
+        reader: EvmConfigReader | None = None,
     ) -> list[SCurvePoint]:
         """Build a daily-sampled S-curve from project start to ``as_of_date``.
 
@@ -912,23 +925,30 @@ class ScheduleDashboardService:
         project_start = min(starts_real)
         project_end = max(ends_real)
         milestone_map = milestones or {}
-        rows = [activity_evm_row(a, milestone_map.get(a.id, ())) for a in activities]
+        rows = (
+            list(reader.rows(as_of_date).values())
+            if reader
+            else [activity_evm_row(a, milestone_map.get(a.id, ())) for a in activities]
+        )
+        sampled_inputs = rows + (list(reader.historical_rows(as_of_date)) if reader else [])
         dated_events = {
             day
-            for row in rows
+            for row in sampled_inputs
             for day in (row.completed_on, *(d for m in row.milestones for d in (m.planned_on, m.completed_on)))
             if day is not None and day <= as_of_date
         }
         dated_events.update(
             finish
-            for row in rows
+            for row in sampled_inputs
             if row.method == "zero_hundred"
             and (finish := _parse_iso(row.end_date)) is not None
             and finish <= as_of_date
         )
+        if reader:
+            dated_events.update(reader.effective_dates(as_of_date))
         project_start = min(dated_events | {project_start})
         end_for_curve = min(max(dated_events | {project_end}), as_of_date)
-        if any(row.method != "linear" for row in rows):
+        if any(row.method != "linear" for row in sampled_inputs):
             end_for_curve = as_of_date
         if end_for_curve < project_start:
             return []
@@ -944,7 +964,7 @@ class ScheduleDashboardService:
             pv = Decimal(0)
             ev = Decimal(0)
             ac = Decimal(0)
-            for row in rows:
+            for row in reader.rows(cursor).values() if reader else rows:
                 a_start = _parse_iso(row.start_date)
                 a_end = _parse_iso(row.end_date)
                 planned, earned = measurement_values(row, cursor)

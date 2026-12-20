@@ -110,6 +110,7 @@ def _step_to_response(step: object) -> StepResponse:
         percent_complete=float(step.percent_complete),
         sort_order=step.sort_order,
         is_milestone=step.is_milestone,
+        evm_only=step.evm_only,
         planned_on=step.planned_on,
         completed_on=step.completed_on,
     )

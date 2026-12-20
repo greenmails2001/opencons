@@ -814,6 +814,7 @@ export interface ActivityStep {
   /** Percent (0..100); a plain ratio, sent as a number. */
   percent_complete: number;
   is_milestone: boolean;
+  evm_only?: boolean;
   sort_order: number;
 }
 

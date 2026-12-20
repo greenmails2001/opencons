@@ -40,10 +40,16 @@ vi.mock('@/features/schedule-advanced/api', () => ({
   listCalendars: vi.fn(),
 }));
 
+vi.mock('./evmConfigApi', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./evmConfigApi')>(),
+  evmConfigApi: { get: vi.fn(), change: vi.fn() },
+}));
+
 import { scheduleApi } from './api';
 import { listAssignmentsForActivity, listResources } from '@/features/resources/api';
 import { listCalendars } from '@/features/schedule-advanced/api';
 import { ActivityGrid } from './ActivityGrid';
+import { evmConfigApi } from './evmConfigApi';
 import { useAuthStore } from '@/stores/useAuthStore';
 
 const A = {
@@ -112,6 +118,41 @@ describe('ActivityGrid', () => {
     expect(screen.getByTestId('activity-grid')).toBeInTheDocument();
     expect(screen.getByTestId('grid-row-a1')).toBeInTheDocument();
     expect(screen.getByTestId('grid-row-a2')).toBeInTheDocument();
+  });
+
+  it('selects filtered activities across collapsed WBS rows and previews the exact bulk target', async () => {
+    useAuthStore.setState({ userRole: 'editor' });
+    const section = { ...A, id: 'section', name: 'Civil works', activity_type: 'summary' };
+    const shown = { ...A, evm_method: 'zero_hundred' };
+    const collapsed = { ...B, parent_id: section.id, evm_method: 'zero_hundred' };
+    const outside = { ...A, id: 'outside', name: 'Outside filter', evm_method: 'zero_hundred' };
+    evmConfigApi.get.mockResolvedValue({
+      project_method: 'linear', templates: [], history: [], code_values: [],
+      activities: [section, shown, collapsed, outside].map((row) => ({ ...row, method: row.evm_method ?? 'linear', source: 'override' })),
+    });
+    const metrics = { planned_value: '100', earned_value: '30', actual_cost: '40', spi: 0.3, cpi: 0.75 };
+    evmConfigApi.change.mockResolvedValue({
+      preview_token: 'example-preview-token', matched_count: 2, changed_count: 2, rows: [], warnings: [],
+      before: metrics, after: metrics, applied: false,
+    });
+    renderGrid({ projectId: 'p1', activities: [section, shown], filteredActivities: [section, shown, collapsed], allActivities: [section, shown, collapsed, outside] });
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select Foundation' }));
+    expect(screen.getByText('1 selected')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Filter by EVM method'), { target: { value: 'zero_hundred' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Select all (3)' }));
+    expect(screen.getByText('3 selected')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Select filtered (2)' }));
+    expect(screen.getByText('2 selected')).toBeInTheDocument();
+    expect(screen.queryByTestId('grid-row-a2')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Bulk update EVM method' }));
+    const dialog = await screen.findByRole('dialog', { name: 'EVM configuration' });
+    await within(dialog).findByLabelText('Change type');
+    fireEvent.change(within(dialog).getByLabelText('EVM method'), { target: { value: 'milestone' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview impact' }));
+    expect(await within(dialog).findByText('2 activities changed')).toBeVisible();
+    expect(evmConfigApi.change.mock.calls[0]?.[1]).toMatchObject({ action: { kind: 'bulk', activity_ids: [shown.id, collapsed.id], method: 'milestone' } });
+    expect(evmConfigApi.change.mock.calls[0]?.[1]).not.toHaveProperty('preview_token');
   });
 
   it('updates a WBS measurement method and records a 0-100 completion date', async () => {

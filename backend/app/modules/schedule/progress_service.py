@@ -141,6 +141,7 @@ class ScheduleProgressService:
                 is_milestone=s.is_milestone,
             )
             for s in orm_steps
+            if not getattr(s, "evm_only", False)
         ]
 
     # ── Typed progress ───────────────────────────────────────────────────────
@@ -218,7 +219,7 @@ class ScheduleProgressService:
         warnings = self._combined_warnings(
             pct_type=pct_type,
             budgeted_units=budgeted,
-            has_steps=bool(orm_steps),
+            has_steps=bool(engine_steps),
             cost_planned=activity.cost_planned,
             engine_steps=engine_steps,
             result_warnings=result.warnings,
@@ -267,7 +268,7 @@ class ScheduleProgressService:
         return evm_distortion_warnings(
             pct_type=pct_type,
             budgeted_units=activity.budgeted_units,
-            has_steps=bool(orm_steps),
+            has_steps=bool(engine_steps),
             cost_planned=activity.cost_planned,
             steps_total_weight=steps_total_weight(engine_steps) if engine_steps else 0,
             cost_is_nonlinear=False,
@@ -302,6 +303,8 @@ class ScheduleProgressService:
 
     async def patch_step(self, step_id: uuid.UUID, data: StepPatch) -> ProgressStep:
         step = await self.get_step(step_id)
+        if step.evm_only and data.is_milestone is False:
+            raise HTTPException(status_code=422, detail="An EVM-only step must stay a milestone")
         if data.name is not None:
             step.name = data.name
         if data.weight is not None:
@@ -323,7 +326,8 @@ class ScheduleProgressService:
         elif not step.is_milestone or step.percent_complete < 100:
             step.completed_on = None
         await self.session.flush()
-        await self._recompute_from_steps(step.activity_id)
+        if not step.evm_only:
+            await self._recompute_from_steps(step.activity_id)
         return step
 
     async def delete_step(self, step_id: uuid.UUID) -> uuid.UUID:
@@ -331,7 +335,8 @@ class ScheduleProgressService:
         activity_id = step.activity_id
         await self.session.delete(step)
         await self.session.flush()
-        await self._recompute_from_steps(activity_id)
+        if not step.evm_only:
+            await self._recompute_from_steps(activity_id)
         return activity_id
 
     async def _recompute_from_steps(self, activity_id: uuid.UUID) -> None:
@@ -432,20 +437,20 @@ class ScheduleProgressService:
         await self.get_schedule(schedule_id)
         activities, _ = await self.base.activity_repo.list_for_schedule(schedule_id, limit=100_000)
 
+        from app.modules.schedule.evm_config_service import evm_config_rows
         from app.modules.schedule.evm_math import measurement_values
-        from app.modules.schedule.service_4d import activity_evm_row, load_evm_milestones
 
         try:
             target = date.fromisoformat(as_of[:10])
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Data date must be YYYY-MM-DD") from exc
-        milestones = await load_evm_milestones(self.session, activities)
+        evm_rows = await evm_config_rows(self.session, schedule_id, activities, target)
         dated_pv = dated_ev = dated_bac = Decimal(0)
         cache: dict[uuid.UUID | None, WorkCalendar] = {}
         rows: list[dict[str, object]] = []
         for act in activities:
-            if getattr(act, "evm_method", None) in {"milestone", "zero_hundred"}:
-                row = activity_evm_row(act, milestones.get(act.id, ()))
+            row = evm_rows[act.id]
+            if row.method in {"milestone", "zero_hundred"}:
                 pv, ev = measurement_values(row, target)
                 dated_pv += pv
                 dated_ev += ev

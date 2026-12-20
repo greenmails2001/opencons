@@ -265,3 +265,101 @@ async def test_empty_schedule_returns_zeroed_dashboard(session: AsyncSession):
     assert out.cpi is None
     assert out.s_curve_data == []
     assert out.by_wbs == {}
+
+
+@pytest.mark.asyncio
+async def test_evm_curve_keeps_planned_and_actual_milestone_dates(session: AsyncSession):
+    from app.modules.schedule.progress_models import ProgressStep
+    from app.modules.schedule.progress_service import ScheduleProgressService
+
+    schedule = Schedule(project_id=PROJECT_ID, name="Procurement")
+    session.add(schedule)
+    await session.flush()
+    activity = _activity(
+        schedule_id=schedule.id,
+        name="Equipment purchase",
+        start="2026-01-01",
+        end="2026-08-14",
+        progress=50,
+        cost_planned=600,
+        cost_actual=200,
+    )
+    activity.evm_method = "milestone"
+    session.add(activity)
+    await session.flush()
+    session.add(
+        ProgressStep(
+            activity_id=activity.id,
+            name="Factory acceptance",
+            is_milestone=True,
+            weight=Decimal(1),
+            percent_complete=Decimal(100),
+            planned_on=date(2026, 3, 13),
+            completed_on=date(2026, 4, 10),
+        )
+    )
+    await session.flush()
+
+    result = await ScheduleDashboardService(session).dashboard(schedule.id, date(2026, 8, 17))
+    points = {point["date"]: point for point in result.s_curve_data}
+    assert Decimal(points["2026-03-13"]["planned_value"]) == 600
+    assert Decimal(points["2026-03-13"]["earned_value"]) == 0
+    assert Decimal(points["2026-04-10"]["earned_value"]) == 600
+    assert result.spi == 1
+    assert result.cpi == 3
+    preview = await ScheduleProgressService(session).planned_value_preview(schedule.id, "2026-03-13")
+    assert preview["earned_value"] == 0
+    assert preview["planned_value"] == 600
+
+
+@pytest.mark.asyncio
+async def test_evm_station_migration_round_trip(session: AsyncSession):
+    from importlib.util import module_from_spec, spec_from_file_location
+    from pathlib import Path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import inspect
+
+    from app.database import Base
+
+    versions = Path(__file__).resolve().parents[2] / "alembic/versions"
+
+    def load_revision(name):
+        spec = spec_from_file_location(name, versions / f"{name}.py")
+        assert spec is not None and spec.loader is not None
+        revision = module_from_spec(spec)
+        spec.loader.exec_module(revision)
+        return revision
+
+    revision = load_revision("vits02_evm_station")
+    successor = load_revision("vits03_evm_config")
+
+    schedule = Schedule(project_id=PROJECT_ID, name="Legacy schedule")
+    session.add(schedule)
+    await session.flush()
+    activity = _activity(schedule_id=schedule.id, name="Legacy", start="2026-01-01", end="2026-01-11")
+    session.add(activity)
+    await session.flush()
+    activity_id = activity.id
+
+    def round_trip(connection):
+        context = MigrationContext.configure(connection, opts={"target_metadata": Base.metadata})
+        with Operations.context(context):
+            successor.downgrade()
+            revision.downgrade()
+            revision.upgrade()
+            revision.upgrade()
+            successor.upgrade()
+        inspector = inspect(connection)
+        assert {"planned_on", "completed_on"} <= {
+            col["name"] for col in inspector.get_columns("oe_schedule_activity_step")
+        }
+        assert "ix_oe_geo_survey_capture_project_station" in {
+            index["name"] for index in inspector.get_indexes("oe_geo_survey_capture")
+        }
+
+    connection = await session.connection()
+    await connection.run_sync(round_trip)
+    row = await session.get(Activity, activity_id, populate_existing=True)
+    assert row is not None and row.name == "Legacy" and row.evm_method == "linear"

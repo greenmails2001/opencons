@@ -112,8 +112,9 @@ class Activity(Base):
             name="ck_schedule_activity_evm_method",
         ),
         CheckConstraint(
-            "evm_completed_on IS NULL OR evm_method = 'zero_hundred'",
-            name="ck_schedule_activity_evm_completion",
+            "evm_wbs_method IS NULL OR (activity_type = 'summary' AND "
+            "evm_wbs_method IN ('linear', 'milestone', 'zero_hundred'))",
+            name="ck_schedule_activity_evm_wbs_method",
         ),
         CheckConstraint(STATION_CHAINAGE_CHECK, name="ck_oe_schedule_activity_station"),
         CheckConstraint(STATION_GPS_CHECK, name="ck_oe_schedule_activity_gps"),
@@ -222,6 +223,8 @@ class Activity(Base):
     )
 
     evm_method: Mapped[str] = mapped_column(String(16), nullable=False, default="linear", server_default="linear")
+    evm_inherit: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    evm_wbs_method: Mapped[str | None] = mapped_column(String(16), nullable=True)
     evm_completed_on: Mapped[date | None] = mapped_column(Date, nullable=True)
 
     # ── Progress rigor (T3.2) ────────────────────────────────────────────
@@ -626,6 +629,11 @@ from app.modules.schedule.codes_models import (  # noqa: E402,F401
     ScheduleLayout,
     ScheduleUdf,
     ScheduleUdfValue,
+)
+from app.modules.schedule.evm_config_models import (  # noqa: E402,F401
+    EvmConfigChange,
+    EvmMilestoneTemplate,
+    ProjectEvmConfig,
 )
 
 # EVM snapshots. Imported for the side effect of registering the

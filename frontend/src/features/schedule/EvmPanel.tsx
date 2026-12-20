@@ -11,10 +11,11 @@ import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { TrendingUp, Wallet, Activity as ActivityIcon, Gauge, Target, AlertTriangle } from 'lucide-react';
-import { Card, StatCard, Badge, SkeletonText, RecoveryCard } from '@/shared/ui';
+import { Button, Card, StatCard, Badge, SkeletonText, RecoveryCard } from '@/shared/ui';
 import { formatCurrency, toNum } from '@/shared/lib/money';
 import { scheduleApi } from './api';
 import { classifyIndex, formatIndex, type EvmHealth } from './evm';
+import { EvmConfigDialog } from './EvmConfigDialog';
 
 interface EvmPanelProps {
   scheduleId: string;
@@ -22,6 +23,7 @@ interface EvmPanelProps {
   asOfDate?: string;
   /** Project ISO currency for money formatting (blank -> no symbol). */
   currency?: string;
+  canEdit?: boolean;
 }
 
 /** Map an EVM health verdict to a Badge variant. */
@@ -35,22 +37,29 @@ function evmChartDate(timestamp: number): string {
   return new Date(timestamp).toLocaleDateString(undefined, { timeZone: 'UTC', month: 'short', day: 'numeric' });
 }
 
-export function EvmPanel({ scheduleId, asOfDate, currency }: EvmPanelProps) {
+export function EvmPanel({ scheduleId, asOfDate, currency, canEdit }: EvmPanelProps) {
   const { t } = useTranslation();
   const [selectedDate, setSelectedDate] = useState('');
+  const [showConfig, setShowConfig] = useState(false);
 
   return (
     <div className="mt-4">
-      <label className="inline-flex flex-wrap items-center gap-2 text-sm text-content-secondary">
-        {t('schedule.data_date')}
-        <input
-          type="date"
-          className="oe-input"
-          value={selectedDate}
-          onChange={(event) => setSelectedDate(event.target.value)}
-        />
-      </label>
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="inline-flex flex-wrap items-center gap-2 text-sm text-content-secondary">
+          {t('schedule.data_date')}
+          <input
+            type="date"
+            className="oe-input"
+            value={selectedDate}
+            onChange={(event) => setSelectedDate(event.target.value)}
+          />
+        </label>
+        {canEdit && <Button variant="secondary" onClick={() => setShowConfig(true)}>
+          {t('schedule.evm_config.title', { defaultValue: 'EVM configuration' })}
+        </Button>}
+      </div>
       <EvmResults scheduleId={scheduleId} asOfDate={selectedDate || asOfDate} currency={currency} />
+      {showConfig && <EvmConfigDialog scheduleId={scheduleId} asOfDate={selectedDate || asOfDate} currency={currency} onClose={() => setShowConfig(false)} />}
     </div>
   );
 }

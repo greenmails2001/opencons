@@ -19,6 +19,8 @@ import { useHasPermission } from '@/shared/lib/permissionGates';
 import { useRoleReason } from '@/shared/lib/permissionReason';
 import { StationLocationEditor } from '@/shared/ui/StationLocationEditor';
 import { WideModal } from '@/shared/ui/WideModal';
+import { EvmConfigDialog, useEvmMethodLabel } from './EvmConfigDialog';
+import { EVM_METHODS, evmConfigApi, evmConfigKey, type EvmConfigAction } from './evmConfigApi';
 
 const TYPES = ['task', 'milestone', 'summary'] as const;
 
@@ -83,8 +85,10 @@ export function ActivityGrid({
   onAddActivity,
   sectionIds,
   allActivities,
+  filteredActivities,
   collapsedIds,
   onToggleCollapse,
+  currency,
 }: {
   scheduleId: string;
   projectId: string;
@@ -104,8 +108,11 @@ export function ActivityGrid({
    * that way is still a place a row can be moved to.
    */
   allActivities?: Activity[];
+  /** Filter matches before expanding or collapsing WBS rows. */
+  filteredActivities?: Activity[];
   collapsedIds?: Set<string>;
   onToggleCollapse?: (id: string) => void;
+  currency?: string;
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -114,13 +121,27 @@ export function ActivityGrid({
   const [deleteTarget, setDeleteTarget] = useState<ActivityDeleteTarget | null>(null);
   const [locationTarget, setLocationTarget] = useState<Activity | null>(null);
   const [stationFilter, setStationFilter] = useState('');
+  const [methodFilter, setMethodFilter] = useState<EvmMethod | ''>('');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [configTarget, setConfigTarget] = useState<{ action?: EvmConfigAction } | null>(null);
   const canDelete = useHasPermission('schedule.delete');
   const canDeleteReason = useRoleReason(canDelete, 'editor');
   const canMove = useHasPermission('schedule.update');
   const canMoveReason = useRoleReason(canMove, 'editor');
+  const methodLabel = useEvmMethodLabel();
+  const { data: evmConfig } = useQuery({
+    queryKey: evmConfigKey(scheduleId),
+    queryFn: () => evmConfigApi.get(scheduleId),
+    enabled: Boolean(projectId),
+  });
+  const evmById = useMemo(() => new Map(evmConfig?.activities.map((activity) => [activity.id, activity])), [evmConfig]);
 
-  const invalidateGantt = () =>
-    queryClient.invalidateQueries({ queryKey: ['gantt', scheduleId] });
+  const invalidateGantt = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['gantt', scheduleId] }),
+      queryClient.invalidateQueries({ queryKey: evmConfigKey(scheduleId) }),
+    ]);
+  };
 
   // Compute tree depth for indentation
   const depthMap = useMemo(() => {
@@ -140,6 +161,23 @@ export function ActivityGrid({
   // Sections a row can be moved into, in outline order, and each row's own
   // subtree, which it cannot be moved into.
   const outline = allActivities ?? activities;
+  const allSelectableIds = (evmConfig?.activities ?? outline).filter((activity) => activity.activity_type !== 'summary').map((activity) => activity.id);
+  const selectedActivityIds = allSelectableIds.filter((id) => selectedIds.has(id));
+  const matchesGridFilter = (activity: Activity) => matchesStation(activity, stationFilter)
+    && (!methodFilter || (activity.activity_type !== 'summary' && (evmById.get(activity.id)?.method ?? activity.evm_method ?? 'linear') === methodFilter));
+  const selectableMatches = (rows: Activity[]) => rows.filter((activity) => activity.activity_type !== 'summary' && matchesGridFilter(activity)).map((activity) => activity.id);
+  const visibleSelectableIds = selectableMatches(activities);
+  const filteredSelectableIds = selectableMatches(filteredActivities ?? activities);
+  const selectedVisibleCount = visibleSelectableIds.filter((id) => selectedIds.has(id)).length;
+  const allVisibleSelected = visibleSelectableIds.length > 0 && selectedVisibleCount === visibleSelectableIds.length;
+  const toggleSelection = (ids: string[], checked: boolean) => setSelectedIds((current) => {
+    const next = new Set(current);
+    for (const id of ids) {
+      if (checked) next.add(id);
+      else next.delete(id);
+    }
+    return next;
+  });
   const sectionOptions = useMemo(
     () => orderAsTree(outline).filter((a) => a.activity_type === 'summary'),
     [outline],
@@ -458,7 +496,7 @@ export function ActivityGrid({
               'Edit names, dates and types inline. Duration is working days and updates automatically.',
           })}
         </span>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <input
             type="number"
             min="0"
@@ -469,6 +507,20 @@ export function ActivityGrid({
             value={stationFilter}
             onChange={(event) => setStationFilter(event.target.value)}
           />
+          <select
+            className="oe-input oe-input-sm max-w-52"
+            aria-label={t('schedule.evm_config.filter_method', { defaultValue: 'Filter by EVM method' })}
+            value={methodFilter}
+            onChange={(event) => setMethodFilter(event.target.value as EvmMethod | '')}
+          >
+            <option value="">{t('schedule.evm_config.all_methods', { defaultValue: 'All EVM methods' })}</option>
+            {EVM_METHODS.map((method) => <option key={method} value={method}>{methodLabel(method)}</option>)}
+          </select>
+          {canMove && projectId && (
+            <Button variant="secondary" size="sm" onClick={() => setConfigTarget({})}>
+              {t('schedule.evm_config.title', { defaultValue: 'EVM configuration' })}
+            </Button>
+          )}
           <Button
             variant="secondary"
             size="sm"
@@ -497,6 +549,26 @@ export function ActivityGrid({
         </div>
       </div>
 
+      {canMove && projectId && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border-light px-3 py-2">
+          <Button size="sm" variant="ghost" disabled={!allSelectableIds.length} onClick={() => setSelectedIds(new Set(allSelectableIds))}>
+            {t('schedule.evm_config.select_all', { defaultValue: 'Select all ({{count}})', count: allSelectableIds.length })}
+          </Button>
+          <Button size="sm" variant="ghost" disabled={!filteredSelectableIds.length} onClick={() => setSelectedIds(new Set(filteredSelectableIds))}>
+            {t('schedule.evm_config.select_filtered', { defaultValue: 'Select filtered ({{count}})', count: filteredSelectableIds.length })}
+          </Button>
+          {selectedActivityIds.length > 0 && (
+            <>
+              <Badge variant="neutral">{t('schedule.evm_config.selected', { defaultValue: '{{count}} selected', count: selectedActivityIds.length })}</Badge>
+              <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>{t('common.clear_selection', { defaultValue: 'Clear selection' })}</Button>
+              <Button size="sm" variant="secondary" onClick={() => setConfigTarget({ action: { kind: 'bulk', activity_ids: selectedActivityIds } })}>
+                {t('schedule.evm_config.bulk', { defaultValue: 'Bulk update EVM method' })}
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+
       <div className="overflow-x-auto">
         <table
           data-testid="activity-grid"
@@ -504,6 +576,14 @@ export function ActivityGrid({
         >
           <thead>
             <tr className="bg-surface-secondary/30 text-2xs font-semibold uppercase tracking-wider text-content-tertiary">
+              {canMove && projectId && <th scope="col"><input
+                type="checkbox"
+                aria-label={t('schedule.evm_config.select_visible', { defaultValue: 'Select visible activities' })}
+                checked={allVisibleSelected}
+                disabled={!visibleSelectableIds.length}
+                ref={(input) => { if (input) input.indeterminate = selectedVisibleCount > 0 && !allVisibleSelected; }}
+                onChange={(event) => toggleSelection(visibleSelectableIds, event.target.checked)}
+              /></th>}
               {columns.map((c) => (
                 <th
                   key={c.key}
@@ -515,10 +595,10 @@ export function ActivityGrid({
             </tr>
           </thead>
           <tbody>
-            {activities.every((a) => !matchesStation(a, stationFilter)) ? (
+            {activities.every((a) => !matchesGridFilter(a)) ? (
               <tr>
                 <td
-                  colSpan={columns.length}
+                  colSpan={columns.length + (canMove && projectId ? 1 : 0)}
                   className="text-center text-content-tertiary"
                 >
                   {t('schedule.grid_empty', {
@@ -528,11 +608,13 @@ export function ActivityGrid({
               </tr>
             ) : (
               activities.map((a, rowIdx) => {
-                if (!matchesStation(a, stationFilter)) return null;
+                if (!matchesGridFilter(a)) return null;
                 const isCritical = criticalActivityIds?.has(a.id) ?? false;
                 const depCount = a.dependencies?.length ?? 0;
                 const isMilestone = a.activity_type === 'milestone';
                 const isSummary = a.activity_type === 'summary';
+                const rowConfig = evmById.get(a.id);
+                const effectiveMethod = rowConfig?.method ?? a.evm_method ?? 'linear';
                 const assignQuery = assignmentQueries[rowIdx];
                 const moves = siblingMoves(a.id, outline);
                 const moveChoices = sectionOptions.filter((sec) => !subtreeOf(a.id).has(sec.id) && sec.id !== a.parent_id);
@@ -563,6 +645,12 @@ export function ActivityGrid({
                       if (body && !moveMutation.isPending) moveMutation.mutate({ id: a.id, body });
                     }}
                   >
+                    {canMove && projectId && <td>{!isSummary && <input
+                      type="checkbox"
+                      aria-label={t('schedule.evm_config.select_activity', { defaultValue: 'Select {{name}}', name: a.name })}
+                      checked={selectedIds.has(a.id)}
+                      onChange={(event) => toggleSelection([a.id], event.target.checked)}
+                    />}</td>}
                     <td className="tabular-nums text-content-tertiary">
                       {a.wbs_code || '-'}
                     </td>
@@ -702,18 +790,38 @@ export function ActivityGrid({
                       </Badge>
                     </td>
                     <td>
-                      <select
+                      {isSummary && projectId ? (
+                        <Button size="sm" variant="ghost" disabled={!canMove} onClick={() => setConfigTarget({ action: { kind: 'wbs', wbs_id: a.id } })}>
+                          {rowConfig?.wbs_method ? methodLabel(rowConfig.wbs_method) : t('schedule.evm_config.wbs_default', { defaultValue: 'WBS default' })}
+                        </Button>
+                      ) : <select
                         aria-label={t('schedule.evm_measurement_method', { defaultValue: 'EVM method' })}
                         className={CELL_INPUT_CLS}
-                        value={a.evm_method ?? 'linear'}
+                        value={effectiveMethod}
                         disabled={cellsDisabled || !canMove}
-                        onChange={(e) => updateMutation.mutate({ id: a.id, body: { evm_method: e.target.value as EvmMethod } })}
+                        onChange={(event) => {
+                          const method = event.target.value as EvmMethod;
+                          if (projectId) setConfigTarget({ action: { kind: 'bulk', activity_ids: [a.id], method } });
+                          else updateMutation.mutate({ id: a.id, body: { evm_method: method } });
+                        }}
                       >
                         <option value="linear">{t('schedule.evm_linear')}</option>
-                        <option value="milestone">{t('schedule.milestone')}</option>
+                        <option value="milestone">{projectId ? methodLabel('milestone') : t('schedule.milestone')}</option>
                         <option value="zero_hundred">0-100</option>
-                      </select>
-                      {a.evm_method === 'zero_hundred' && (
+                      </select>}
+                      {!isSummary && rowConfig && (
+                        <div className="flex flex-wrap items-center gap-1 px-2 text-2xs text-content-secondary">
+                          {rowConfig.source === 'override' ? t('schedule.evm_config.override', { defaultValue: 'Override' })
+                            : rowConfig.source === 'wbs' ? t('schedule.evm_config.inherited_wbs', { defaultValue: 'Inherited from WBS' })
+                              : t('schedule.evm_config.inherited_project', { defaultValue: 'Inherited from project' })}
+                          {rowConfig.source === 'override' && canMove && (
+                            <button type="button" className="text-oe-blue underline" onClick={() => setConfigTarget({ action: { kind: 'bulk', activity_ids: [a.id], method: null } })}>
+                              {t('schedule.evm_config.reset_inherited', { defaultValue: 'Reset to inherited' })}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {!isSummary && effectiveMethod === 'zero_hundred' && (
                         <input
                           key={a.evm_completed_on ?? ''}
                           type="date"
@@ -919,6 +1027,15 @@ export function ActivityGrid({
             }
           />
         </WideModal>
+      )}
+      {configTarget && (
+        <EvmConfigDialog
+          scheduleId={scheduleId}
+          initialAction={configTarget.action}
+          selectedIds={selectedActivityIds}
+          currency={currency}
+          onClose={() => setConfigTarget(null)}
+        />
       )}
     </Card>
   );

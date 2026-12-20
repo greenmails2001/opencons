@@ -16,7 +16,8 @@ it('refreshes the summary and curve for the reporting date and restores the defa
   const scheduleId = crypto.randomUUID();
   const defaultDate = '2026-02-21';
   const selectedDate = '2026-02-15';
-  vi.mocked(scheduleApi.getEvmSummary).mockImplementation(async (_scheduleId, date) => ({
+  vi.mocked(scheduleApi.getEvmSummary).mockImplementation(async (id, date) => ({
+    schedule_id: id,
     as_of_date: date ?? defaultDate,
     has_cost_data: true,
     planned_value: '1000',
@@ -30,7 +31,7 @@ it('refreshes the summary and curve for the reporting date and restores the defa
     estimate_at_completion: null,
     estimate_to_complete: null,
     variance_at_completion: null,
-  } as Awaited<ReturnType<typeof scheduleApi.getEvmSummary>>));
+  }));
   vi.mocked(scheduleApi.getEvmCurve).mockResolvedValue({ s_curve_data: [], currency: 'USD' });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(

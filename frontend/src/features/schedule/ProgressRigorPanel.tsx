@@ -36,9 +36,11 @@ import {
 
 import { Button, Card, Badge, Input, EmptyState } from '@/shared/ui';
 import { formatCurrency, toNum } from '@/shared/lib/money';
+import { getErrorMessage } from '@/shared/lib/api';
 import { useToastStore } from '@/stores/useToastStore';
 import {
   scheduleApi,
+  type ActivityStep,
   type PercentCompleteType,
   type EvmWarningKey,
   type TypedActivityView,
@@ -296,7 +298,9 @@ function ActivityProgressEditor({
   });
 
   const pctType = (view?.percent_complete_type ?? 'physical') as PercentCompleteType;
-  const hasSteps = (steps.data?.length ?? 0) > 0;
+  const progressSteps = (steps.data ?? []).filter((step) => !step.evm_only);
+  const evmSteps = (steps.data ?? []).filter((step) => step.evm_only);
+  const hasSteps = progressSteps.length > 0;
 
   const applyResult = (res: TypedProgressResponse) => {
     setView(viewFromTyped(res));
@@ -463,10 +467,10 @@ function ActivityProgressEditor({
         />
       )}
 
-      {(pctType === 'physical' || milestoneEvm) && (
+      {(pctType === 'physical' || (milestoneEvm && progressSteps.some((step) => step.is_milestone))) && (
         <StepChecklist
           activityId={activityId}
-          steps={steps.data ?? []}
+          steps={pctType === 'physical' ? progressSteps : progressSteps.filter((step) => step.is_milestone)}
           loading={steps.isLoading}
           milestoneEvm={milestoneEvm}
           onChanged={() => {
@@ -476,7 +480,56 @@ function ActivityProgressEditor({
           }}
         />
       )}
+      {milestoneEvm && <EvmMilestoneEvidence steps={evmSteps} onChanged={() => {
+        void steps.refetch();
+        void qc.invalidateQueries({ queryKey: ['schedule', scheduleId] });
+      }} />}
     </div>
+  );
+}
+
+function EvmMilestoneEvidence({ steps, onChanged }: { steps: ActivityStep[]; onChanged: () => void }) {
+  const { t } = useTranslation();
+  const save = useMutation({
+    mutationFn: ({ id, date }: { id: string; date: string | null }) => scheduleApi.updateStep(id, { completed_on: date }),
+    onSuccess: onChanged,
+  });
+  return (
+    <section className="rounded-lg border border-border-light">
+      <h3 className="flex items-center gap-2 border-b border-border-light px-3 py-2 text-sm font-semibold">
+        <Flag size={14} /> {t('schedule.evm_config.milestone_evidence', { defaultValue: 'EVM milestone evidence' })}
+      </h3>
+      {!steps.length && <p className="px-3 py-2 text-sm text-content-secondary">
+        {t('schedule.evm_config.no_milestone_evidence', { defaultValue: 'Apply a weighted milestone template in EVM configuration to track EVM-only milestones here.' })}
+      </p>}
+      <ul className="divide-y divide-border-light">
+        {steps.map((step) => (
+          <li key={step.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+            <div>
+              <div className="text-sm font-medium">{step.name}</div>
+              <p className="text-xs text-content-secondary">
+                {t('schedule.evm_config.milestone_detail', { defaultValue: 'Weight {{weight}} · Planned {{date}}', weight: step.weight, date: step.planned_on ?? '—' })}
+              </p>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-content-secondary">
+              {t('schedule.evm_completed_on', { defaultValue: 'Completed on' })}
+              <Input
+                key={`${step.id}-${step.completed_on ?? ''}`}
+                type="date"
+                defaultValue={step.completed_on ?? ''}
+                disabled={save.isPending}
+                aria-label={t('schedule.evm_config.complete_step', { defaultValue: 'Completion date for {{name}}', name: step.name })}
+                onBlur={(event) => {
+                  const date = event.target.value || null;
+                  if (date !== (step.completed_on ?? null)) save.mutate({ id: step.id, date });
+                }}
+              />
+            </label>
+          </li>
+        ))}
+      </ul>
+      {save.isError && <p role="alert" className="px-3 pb-2 text-xs text-semantic-error">{getErrorMessage(save.error)}</p>}
+    </section>
   );
 }
 

@@ -90,6 +90,7 @@ class StepResponse(BaseModel):
     percent_complete: float
     sort_order: int
     is_milestone: bool
+    evm_only: bool = False
     planned_on: date | None = None
     completed_on: date | None = None
 

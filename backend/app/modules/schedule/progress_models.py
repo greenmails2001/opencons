@@ -56,6 +56,7 @@ class ProgressStep(Base):
             "completed_on IS NULL OR (is_milestone AND percent_complete = 100)",
             name="ck_sched_step_evm_completion",
         ),
+        CheckConstraint("NOT evm_only OR is_milestone", name="ck_sched_step_evm_only_milestone"),
         Index("ix_sched_step_activity_order", "activity_id", "sort_order"),
     )
 
@@ -71,6 +72,7 @@ class ProgressStep(Base):
     )
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     is_milestone: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    evm_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     planned_on: Mapped[date | None] = mapped_column(Date, nullable=True)
     completed_on: Mapped[date | None] = mapped_column(Date, nullable=True)
     metadata_: Mapped[dict] = mapped_column(  # type: ignore[assignment]

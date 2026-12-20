@@ -2022,6 +2022,7 @@ class ScheduleService:
             bim_element_ids=data.bim_element_ids,
             metadata_=data.metadata,
             evm_method=data.evm_method,
+            evm_inherit="evm_method" not in data.model_fields_set,
             evm_completed_on=data.evm_completed_on if data.evm_method == "zero_hundred" else None,
             cost_planned=data.cost_planned,
             cost_actual=data.cost_actual,
@@ -2178,7 +2179,7 @@ class ScheduleService:
         schedule_id: uuid.UUID,
         *,
         offset: int = 0,
-        limit: int = 1000,
+        limit: int | None = 1000,
         station_chainage_m: Decimal | None = None,
     ) -> tuple[list[Activity], int]:
         """List activities for a schedule ordered by sort_order."""
@@ -2502,13 +2503,20 @@ class ScheduleService:
         current_status = activity.status
 
         fields = data.model_dump(exclude_unset=True)
-        if "evm_method" in fields and fields["evm_method"] is None:
-            raise HTTPException(status_code=422, detail="EVM measurement method is required")
-        if fields.get("evm_method", getattr(activity, "evm_method", "linear")) != "zero_hundred":
-            if fields.get("evm_completed_on") is not None:
+        if activity.evm_wbs_method is not None and fields.get("activity_type", "summary") != "summary":
+            raise HTTPException(status_code=409, detail="Clear the WBS EVM method before changing the activity type")
+        if "evm_method" in fields:
+            if fields["evm_method"] is None:
+                raise HTTPException(status_code=422, detail="EVM measurement method is required")
+            fields["evm_inherit"] = False
+        if fields.get("evm_completed_on") is not None:
+            effective_method = fields.get("evm_method")
+            if effective_method is None:
+                from app.modules.schedule.evm_config_service import effective_evm_method
+
+                effective_method = await effective_evm_method(self.session, activity)
+            if effective_method != "zero_hundred":
                 raise HTTPException(status_code=422, detail="EVM completion date requires the 0-100 measurement method")
-            if "evm_method" in fields:
-                fields["evm_completed_on"] = None
         # A typed duration or finish pins the length: a BOQ quantity change no
         # longer rescales it (see ``boq_followup``) until metadata unlocks it.
         typed_length = fields.get("duration_days") is not None or fields.get("end_date") is not None
@@ -2662,7 +2670,13 @@ class ScheduleService:
             fields["metadata_"] = {**(base_meta if isinstance(base_meta, dict) else {}), "duration_locked": True}
 
         if fields:
-            await self.activity_repo.update_fields(activity_id, **fields)
+            if parent_changes:
+                from app.modules.schedule.evm_config_service import track_evm_parent_change
+
+                async with track_evm_parent_change(self.session, schedule_id, activity_id, new_parent, actor_id):
+                    await self.activity_repo.update_fields(activity_id, **fields)
+            else:
+                await self.activity_repo.update_fields(activity_id, **fields)
 
             # After the commit: the payment plan recomputes forecasts from the
             # new dates in its own session, which cannot see them before then.
@@ -2711,7 +2725,7 @@ class ScheduleService:
         await announce_if_milestone_reached(self.session, refreshed, was_completed=was_completed, actor_id=actor_id)
         return refreshed
 
-    async def move_activity(self, activity_id: uuid.UUID, data: ActivityMove) -> Activity:
+    async def move_activity(self, activity_id: uuid.UUID, data: ActivityMove, actor_id: str | None = None) -> Activity:
         """Move an activity, with its subtree, beside a sibling or into another section.
 
         Rewrites ``sort_order`` for the new order and the WBS codes that follow
@@ -2745,7 +2759,14 @@ class ScheduleService:
         for aid, code in plan.codes.items():
             updates.setdefault(aid, {})["wbs_code"] = code
         updates.setdefault(activity_id, {})["parent_id"] = plan.parent_id
-        await self.activity_repo.bulk_update_fields([{"id": aid, **fields} for aid, fields in updates.items()])
+        rows = [{"id": aid, **fields} for aid, fields in updates.items()]
+        if plan.parent_id != activity.parent_id:
+            from app.modules.schedule.evm_config_service import track_evm_parent_change
+
+            async with track_evm_parent_change(self.session, schedule_id, activity_id, plan.parent_id, actor_id):
+                await self.activity_repo.bulk_update_fields(rows)
+        else:
+            await self.activity_repo.bulk_update_fields(rows)
         publish_after_commit(
             self.session,
             "schedule.activity.updated",
@@ -3496,7 +3517,10 @@ class ScheduleService:
         project_region = await self.resolve_project_region(schedule.project_id)
         today = datetime.now(UTC).date()
 
-        activities, _ = await self.activity_repo.list_for_schedule(schedule_id)
+        from app.modules.schedule.evm_config_service import effective_evm_methods
+
+        activities, _ = await self.activity_repo.list_for_schedule(schedule_id, limit=None)
+        methods = await effective_evm_methods(self.session, schedule_id, activities)
         assignee_names = await self.resolve_assignee_names({a.assignee_id for a in activities if a.assignee_id})
 
         gantt_activities: list[GanttActivity] = []
@@ -3546,8 +3570,8 @@ class ScheduleService:
                     latitude=getattr(act, "latitude", None),
                     longitude=getattr(act, "longitude", None),
                     activity_type=act.activity_type,
-                    evm_method=getattr(act, "evm_method", None) or "linear",
-                    evm_completed_on=getattr(act, "evm_completed_on", None),
+                    evm_method=methods[act.id],
+                    evm_completed_on=act.evm_completed_on if methods[act.id] == "zero_hundred" else None,
                     status=effective_status,
                     calendar_id=act.calendar_id,
                     assignee_id=act.assignee_id,
