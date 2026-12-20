@@ -6,10 +6,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.permissions import Role, _resolve_role
+from app.core.registry_guard import lock_registry
 from app.modules.n9_access_control.admin import installation_namespace, require_native_admin
 from app.modules.n9_access_control.errors import policy_error
 from app.modules.n9_access_control.models import UserPolicy
 from app.modules.n9_access_control.mutation import current_policy_revision, policy_mutation
+from app.modules.n9_access_control.pilot import pilot_user_allowed
+from app.modules.n9_access_control.provider import PolicyUnavailableError
+from app.modules.n9_access_control.registry_checkpoint import require_checkpoint
+from app.modules.n9_access_control.role_ceiling import PROFILE_BASE_ROLES
 from app.modules.n9_access_control.schemas import UserModeStatus, UserModeUpdate, UserModeView
 from app.modules.users.models import User
 
@@ -37,10 +42,12 @@ async def get_user_mode(session: AsyncSession, *, actor_id: UUID | str, user_id:
 
 
 async def update_user_mode(
-    session: AsyncSession, *, actor_id: UUID | str, user_id: UUID, data: UserModeUpdate
+    session: AsyncSession, *, actor_id: UUID | str, user_id: UUID, data: UserModeUpdate, pilot_ready: bool = False
 ) -> UserModeView:
     actor = await require_native_admin(session, actor_id)
     namespace = installation_namespace()
+    if data.mode == "MANAGED" and pilot_ready:
+        await lock_registry(session, shared=True)
     action = "create" if data.expected_revision == 0 else "update"
     async with policy_mutation(session, namespace, actor.id, "n9_access_user_policy", action) as change:
         await require_native_admin(session, actor.id)
@@ -73,16 +80,22 @@ async def update_user_mode(
         if data.expected_revision != (policy.revision if policy else 0):
             raise policy_error(409, "REVISION_CONFLICT")
 
-        # Enrollment remains disabled until supported serving routes are proven.
         if data.mode == "MANAGED":
-            raise policy_error(501, "CAPABILITY_UNSUPPORTED")
+            if not pilot_ready or not pilot_user_allowed(user_id):
+                raise policy_error(501, "CAPABILITY_UNSUPPORTED")
+            if _resolve_role(target.role) not in PROFILE_BASE_ROLES:
+                raise policy_error(422, "MEMBER_INELIGIBLE")
+            try:
+                await require_checkpoint(session, namespace)
+            except PolicyUnavailableError:
+                raise policy_error(503, "POLICY_UNAVAILABLE") from None
 
         if policy is None:
-            policy = UserPolicy(tenant_id=namespace, user_id=user_id, mode="LEGACY", revision=1)
+            policy = UserPolicy(tenant_id=namespace, user_id=user_id, mode=data.mode, revision=1)
             session.add(policy)
         else:
             change.before = _view(policy)
-            policy.mode = "LEGACY"
+            policy.mode = data.mode
             policy.revision += 1
         await session.flush()
         change.after = _view(policy)

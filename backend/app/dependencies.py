@@ -15,6 +15,7 @@ Usage in routers:
 """
 
 import logging
+import os
 import uuid as _uuid
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Sequence
@@ -1253,8 +1254,13 @@ async def managed_http_admission(conn: HTTPConnection, payload: OptionalUserPayl
     self_service = (method == "GET" and endpoint in (get_me, list_my_sessions)) or (
         method == "DELETE" and endpoint is revoke_my_session
     )
+    pilot_read = False
+    if method == "GET" and os.environ.get("N9_ACCESS_MANAGED_PILOT_USER_IDS"):
+        from app.modules.n9_access_control.pilot import admits_project_read
+
+        pilot_read = admits_project_read(conn.app, endpoint, method, facts.user_id)
     async with async_session_factory() as session:
-        await guard_managed_http_admission(session, facts, admit_self_service=self_service)
+        await guard_managed_http_admission(session, facts, admit_self_service=self_service or pilot_read)
 
 
 # ── Tenant scope (multi-tenant isolation, Phase 1 scaffolding) ──────────────

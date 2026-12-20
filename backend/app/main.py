@@ -5164,6 +5164,10 @@ def create_app() -> FastAPI:
         except Exception:
             logger.exception("Built module code refresh failed; installed modules keep their code")
         await module_loader.load_all(app)
+        if os.environ.get("N9_ACCESS_MANAGED_PILOT_USER_IDS") and settings.app_env != "production":
+            from app.modules.n9_access_control.pilot import bind_managed_pilot
+
+            bind_managed_pilot(app)
 
         # Mount OpenCDE API at the spec-compliant prefix /api/v1/opencde
         # (module loader auto-mounts at /api/v1/opencde_api)

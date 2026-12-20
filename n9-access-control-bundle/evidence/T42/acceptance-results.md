@@ -42,7 +42,7 @@ Raw logs, image metadata, deployment details and test-account identifiers are re
 | API-02 | Pass | HTTP admin catalog refused for Legacy Editor and only Pilot project visible. |
 | API-03 | Pass | Allowed project preview includes group/profile provenance; foreign project denied; mode remains Legacy. |
 | API-04 | Pass | Real isolated pilot: two profiles assigned, stale revision rejected 409 and invalid bulk membership rejected 422 with unchanged policy. Temporary synthetic group deactivated. |
-| API-05 | Blocked for serving | Enrollment request 501 and mode unchanged as designed; actual managed business operation not available. |
+| API-05 | Pass (scoped synthetic read pilot) | Full mounted application verified explicit enrollment, permitted reads, out-of-scope and write denial, withdrawal of pilot access, and Legacy recovery. Broader serving remains closed. |
 | DB-01 | Pass (pilot) | Fresh read-only transaction in synthetic pilot database reports n9ac03_registry_state, 11 tables, Pilot group has 2 Profiles and 1 member, zero Managed accounts. See db-acceptance.log. |
 | DB-02 | Pass (suite) | Both N9 migration test modules passed in the disposable PostgreSQL regression. Mounted API-04 separately checked atomicity and stale revisions. |
 | DB-03 | Prior evidence | T40 verified owned PG dump/restore with fixture policies; T42 dry run passed. |
@@ -53,3 +53,11 @@ Raw logs, image metadata, deployment details and test-account identifiers are re
 Browser navigation succeeded after a retry. The final candidate at isolated port passed the focus and mobile reruns. Native matrix write, Managed serving and final documentation are open. All documentation/recordings from earlier revisions are historical. No new guide was recorded while the acceptance cases remain open.
 
 Follow-up packaged browser run at isolated port used a temporary synthetic Profile and Group. Both were deactivated through native N9 endpoints after the run (HTTP 200). The existing Pilot Group was used read-only.
+
+## Managed read pilot follow-up
+
+- The pilot is explicit and defaults off. Use a disposable DEV or staging installation with N9 Access Control loaded, an approved native registry checkpoint, and synthetic users listed by UUID in `N9_ACCESS_MANAGED_PILOT_USER_IDS`. Production ignores this setting.
+- The pilot admits bearer-authenticated native project list and detail reads. The native checks, permission ceiling, group scope, and registry checkpoint still apply. Write operations and other business channels remain closed.
+- The complete mounted application matched 25 HTTP expectations on a new PostgreSQL database. The synthetic account enrolled via Native Admin, read its permitted project, was refused access to a foreign project and write operation, and returned to Legacy after pilot access was withdrawn.
+- Reproduce with `python scripts/audit/n9_access_sandbox.py -- python ../scripts/audit/n9_access_managed_pilot.py` from the repository root using the backend Python environment. The script asserts that the selected database is disposable.
+- API-05 passes for the read-only synthetic pilot. The targeted admission and project adapter regression passed 92 tests. General Managed serving, packaged-instance verification of the new backend and final documentation remain open. T42 stays in progress.

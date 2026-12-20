@@ -1,8 +1,8 @@
-"""Disabled native-module policy management routes; T15/G2 gates serving."""
+"""Native-module policy management routes with opt-in pilot enrollment."""
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.dependencies import CurrentUserPayload, RequireRole, SessionDep
@@ -15,6 +15,7 @@ from app.modules.n9_access_control import (
     registry_checkpoint,
 )
 from app.modules.n9_access_control.mutation import POLICY_REVISION_HEADER, pending_policy_revision
+from app.modules.n9_access_control.pilot import pilot_is_bound
 from app.modules.n9_access_control.policy_audit import GroupSnapshot, PolicyAuditEvent, get_policy_history
 from app.modules.n9_access_control.schemas import (
     GroupCapsReplace,
@@ -68,9 +69,20 @@ def _mutation_response[PolicyResult](response: Response, session: AsyncSession, 
 
 @router.put("/users/{user_id}/mode/", response_model=UserModeView)
 async def update_user_mode(
-    user_id: UUID, data: UserModeUpdate, response: Response, session: SessionDep, payload: CurrentUserPayload
+    user_id: UUID,
+    data: UserModeUpdate,
+    response: Response,
+    session: SessionDep,
+    payload: CurrentUserPayload,
+    request: Request,
 ):
-    result = await mode_service.update_user_mode(session, actor_id=payload["sub"], user_id=user_id, data=data)
+    result = await mode_service.update_user_mode(
+        session,
+        actor_id=payload["sub"],
+        user_id=user_id,
+        data=data,
+        pilot_ready=pilot_is_bound(request.app),
+    )
     return _mutation_response(response, session, result)
 
 
