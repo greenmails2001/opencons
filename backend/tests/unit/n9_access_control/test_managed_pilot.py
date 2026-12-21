@@ -23,6 +23,7 @@ from app.modules.users.service import create_access_token
 async def test_managed_pilot_native_http(case, monkeypatch):
     factory, user, project, *_ = case
     monkeypatch.setenv("N9_ACCESS_MANAGED_PILOT_USER_IDS", str(user.id))
+    monkeypatch.delenv("N9_ACCESS_MANAGED_PILOT_SCOPE", raising=False)
     monkeypatch.setattr(get_settings(), "app_env", "development")
     monkeypatch.setattr(module_loader, "get_module", lambda name: object())
     # Prepare a known registry checkpoint and a bounded grant, then start Legacy.
@@ -65,6 +66,12 @@ async def test_managed_pilot_native_http(case, monkeypatch):
         assert (await client.get(f"/projects/{other_id}", headers=member)).status_code == 403
         assert (await client.patch(f"/projects/{project.id}", headers=member, json={"name": "denied"})).status_code == 403
         assert (await client.get("/unknown", headers=member)).status_code == 403
+        monkeypatch.setenv("N9_ACCESS_MANAGED_PILOT_SCOPE", "unknown")
+        assert (await client.get("/projects/", headers=member)).status_code == 403
+        monkeypatch.setenv("N9_ACCESS_MANAGED_PILOT_SCOPE", "projects-boq")
+        assert (await client.patch(f"/projects/{project.id}", headers=member, json={"name": "denied"})).status_code == 403
+        assert (await client.get("/unknown", headers=member)).status_code == 403
+        monkeypatch.delenv("N9_ACCESS_MANAGED_PILOT_SCOPE")
         async with factory.begin() as session:
             membership = (await session.scalars(select(GroupMember))).one()
             membership.active = False

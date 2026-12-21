@@ -2,17 +2,19 @@
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from sqlalchemy import select, update
 from tests.unit.n9_access_control import test_permission_gate as shared
 from tests.unit.n9_access_control.test_permission_gate import case  # noqa: F401
 
 from app.config import get_settings
+from app.core.module_loader import module_loader
 from app.core.permissions import Role
+from app.dependencies import managed_http_admission
 from app.modules.boq import router as boq
 from app.modules.boq.models import BOQ
-from app.modules.n9_access_control.boq_adapters import bind_boq_adapters
 from app.modules.n9_access_control.models import GroupScope, ProfileModule, UserGroup
+from app.modules.n9_access_control.pilot import bind_managed_pilot
 from app.modules.projects.models import Project
 from app.modules.teams.models import Team, TeamMembership
 from app.modules.users.service import create_access_token
@@ -49,7 +51,7 @@ from app.modules.users.service import create_access_token
         ("DELETE", "detail", "boq.delete", "allow", 204),
     ],
 )
-async def test_boq_operations(case, method, operation, key, scenario, expected):
+async def test_boq_operations(case, monkeypatch, method, operation, key, scenario, expected):
     factory, user, project, registry, _ = case
     registry.register_module_permissions(
         "boq",
@@ -95,8 +97,13 @@ async def test_boq_operations(case, method, operation, key, scenario, expected):
         await session.execute(
             update(ProfileModule).values(module_key="boq", access_level="VIEW" if scenario == "view" else "FULL")
         )
-    app = FastAPI()
-    bind_boq_adapters(app)
+    monkeypatch.setenv("N9_ACCESS_MANAGED_PILOT_USER_IDS", str(user.id))
+    monkeypatch.setenv("N9_ACCESS_MANAGED_PILOT_SCOPE", "projects-boq")
+    monkeypatch.setattr(get_settings(), "app_env", "development")
+    monkeypatch.setattr(module_loader, "get_module", lambda name: object())
+    app = FastAPI(dependencies=[Depends(managed_http_admission)])
+    app.include_router(boq.router)
+    bind_managed_pilot(app)
     if scenario == "missing_filter":
         from dataclasses import replace
 
@@ -108,8 +115,6 @@ async def test_boq_operations(case, method, operation, key, scenario, expected):
             return result.resources[0]
 
         bindings[boq.list_boqs_by_projects, "boq.read"] = replace(original, resolve=scalar_only)
-    endpoints = {endpoint for endpoint, _ in app.state.n9_permission_adapters}
-    app.router.routes.extend(route for route in boq.router.routes if getattr(route, "endpoint", None) in endpoints)
     token = create_access_token(user, get_settings())
     paths = {
         "detail": f"/boqs/{bill.id}",
@@ -160,7 +165,7 @@ async def test_boq_operations(case, method, operation, key, scenario, expected):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("restricted_kind", ["boq", "boq_section"])
-async def test_managed_boq_visibility_applies_before_pagination(case, restricted_kind):
+async def test_managed_boq_visibility_applies_before_pagination(case, monkeypatch, restricted_kind):
     from app.modules.boq.models import Position
     from app.modules.teams.models import EntityVisibility
 
@@ -191,9 +196,13 @@ async def test_managed_boq_visibility_applies_before_pagination(case, restricted
     async with factory.begin() as session:
         await shared.add_grant(session, user.id, selected="boq.read")
         await session.execute(update(ProfileModule).values(module_key="boq", access_level="VIEW"))
-    app = FastAPI()
-    bind_boq_adapters(app)
+    monkeypatch.setenv("N9_ACCESS_MANAGED_PILOT_USER_IDS", str(user.id))
+    monkeypatch.setenv("N9_ACCESS_MANAGED_PILOT_SCOPE", "projects-boq")
+    monkeypatch.setattr(get_settings(), "app_env", "development")
+    monkeypatch.setattr(module_loader, "get_module", lambda name: object())
+    app = FastAPI(dependencies=[Depends(managed_http_admission)])
     app.include_router(boq.router)
+    bind_managed_pilot(app)
     headers = {"Authorization": f"Bearer {create_access_token(user, get_settings())}"}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
         detail = await client.get(f"/boqs/{hidden.id}", headers=headers)

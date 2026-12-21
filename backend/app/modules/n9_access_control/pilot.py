@@ -1,4 +1,4 @@
-"""Explicit, bearer-only pilot for the native project read handlers."""
+"""Explicit, bearer-only pilot for the reviewed native project and BOQ handlers."""
 
 import os
 from uuid import UUID
@@ -7,8 +7,38 @@ from fastapi import FastAPI
 
 from app.config import get_settings
 from app.core.module_loader import module_loader
+from app.modules.boq import router as boq
+from app.modules.n9_access_control.boq_adapters import bind_boq_adapters
 from app.modules.n9_access_control.project_adapters import bind_project_adapters
-from app.modules.projects.router import get_project, list_projects
+from app.modules.projects import router as projects
+
+
+PROJECT_READ = {
+    (projects.get_project, "GET"): "projects.read",
+    (projects.list_projects, "GET"): "projects.read",
+}
+PROJECT_BOQ = {
+    **PROJECT_READ,
+    (projects.update_project, "PATCH"): "projects.update",
+    (boq.get_boq, "GET"): "boq.read",
+    (boq.get_boq_structured, "GET"): "boq.read",
+    (boq.get_boq_activity, "GET"): "boq.read",
+    (boq.list_boqs, "GET"): "boq.read",
+    (boq.list_boqs_by_projects, "POST"): "boq.read",
+    (boq.create_boq, "POST"): "boq.create",
+    (boq.update_boq, "PATCH"): "boq.update",
+    (boq.delete_boq, "DELETE"): "boq.delete",
+    (boq.export_boq_csv, "GET"): "boq.export",
+    (boq.export_boq_excel, "GET"): "boq.export",
+    (boq.export_boq_pdf, "GET"): "boq.export",
+    (boq.export_boq_gaeb, "GET"): "boq.export",
+    (boq.export_boq_bc3, "GET"): "boq.export",
+}
+
+
+def _contracts():
+    scope = os.environ.get("N9_ACCESS_MANAGED_PILOT_SCOPE", "project-read")
+    return {"project-read": PROJECT_READ, "projects-boq": PROJECT_BOQ}.get(scope, {})
 
 
 def pilot_user_allowed(user_id: UUID) -> bool:
@@ -26,17 +56,18 @@ def pilot_user_allowed(user_id: UUID) -> bool:
 
 def bind_managed_pilot(app: FastAPI) -> None:
     bind_project_adapters(app)
+    bind_boq_adapters(app)
 
 
 def pilot_is_bound(app: FastAPI) -> bool:
     bindings = getattr(app.state, "n9_permission_adapters", {})
-    return all((endpoint, "projects.read") in bindings for endpoint in (get_project, list_projects))
+    contracts = _contracts()
+    return bool(contracts) and all((endpoint, key) in bindings for (endpoint, _), key in contracts.items())
 
 
-def admits_project_read(app: FastAPI, endpoint, method: str, user_id: UUID) -> bool:
+def admits_pilot_operation(app: FastAPI, endpoint, method: str, user_id: UUID) -> bool:
     return (
-        method == "GET"
-        and endpoint in (get_project, list_projects)
+        (endpoint, method) in _contracts()
         and pilot_user_allowed(user_id)
         and pilot_is_bound(app)
     )

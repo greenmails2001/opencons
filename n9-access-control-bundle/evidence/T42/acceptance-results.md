@@ -20,7 +20,7 @@ Raw logs, image metadata, deployment details and test-account identifiers are re
 
 | Case | Status | Evidence |
 |---|---|---|
-| UI-01 | Partial | Native Permissions Matrix rendered on the isolated port candidate. Native edit toggle and module-level edit controls worked, then edit mode was closed. No role mutation was exercised. |
+| UI-01 | Partial | Native matrix and edit controls worked in browser. The packaged API separately rejected an Editor change, accepted a Native Admin change, reflected it in the Profile role ceiling, and restored the original value. Browser save remains open. |
 | UI-02 | Pass (packaged) | Native Module Access for Pilot Editor showed LEGACY with the compact preview table. projects.read was ALLOW for Pilot project and DENY_NATIVE for Other project. |
 | UI-03 | Pass (packaged) | Ticked Projects, verified no implicit permission, checked projects.read, saved the synthetic Profile and reopened it with the permission checked. |
 | UI-04 | Pass (packaged) | Searched projects.read, retained selected state, and found only the matching key. Disclosure remained expanded and disabled while searching. |
@@ -37,12 +37,12 @@ Raw logs, image metadata, deployment details and test-account identifiers are re
 | BE-01 | Pass (suite) | Registry, ceiling and cap coverage passed in backend-regression.log. |
 | BE-02 | Pass (suite) | Group provenance and complete-grant evaluation passed in backend-regression.log. |
 | BE-03 | Pass (suite) | Revision, lifecycle and revocation coverage passed in backend-regression.log. |
-| BE-04 | Partial | T39 channel/adversarial coverage; unsupported managed business routes remain blocked. |
+| BE-04 | Partial | T39 channel coverage and T42 global admission regressions passed. The scoped Projects/BOQ pilot now has packaged evidence. Other business routes and channels remain closed. |
 | API-01 | Pass (pilot) | Mounted canonical and underscore catalog URLs passed. Profile creation and Group assignments round-tripped through the final candidate UI and mounted API. |
 | API-02 | Pass | HTTP admin catalog refused for Legacy Editor and only Pilot project visible. |
 | API-03 | Pass | Allowed project preview includes group/profile provenance; foreign project denied; mode remains Legacy. |
 | API-04 | Pass | Real isolated pilot: two profiles assigned, stale revision rejected 409 and invalid bulk membership rejected 422 with unchanged policy. Temporary synthetic group deactivated. |
-| API-05 | Pass (scoped synthetic read pilot) | Full mounted application verified explicit enrollment, permitted reads, out-of-scope and write denial, withdrawal of pilot access, and Legacy recovery. Broader serving remains closed. |
+| API-05 | Pass (scoped packaged pilot) | The read pilot matched 25 HTTP expectations. The explicit Projects/BOQ pilot matched 40 on an independent disposable database, including allowed and denied mutations and Legacy recovery. |
 | DB-01 | Pass (pilot) | Fresh read-only transaction in synthetic pilot database reports n9ac03_registry_state, 11 tables, Pilot group has 2 Profiles and 1 member, zero Managed accounts. See db-acceptance.log. |
 | DB-02 | Pass (suite) | Both N9 migration test modules passed in the disposable PostgreSQL regression. Mounted API-04 separately checked atomicity and stale revisions. |
 | DB-03 | Prior evidence | T40 verified owned PG dump/restore with fixture policies; T42 dry run passed. |
@@ -60,4 +60,12 @@ Follow-up packaged browser run at isolated port used a temporary synthetic Profi
 - The pilot admits bearer-authenticated native project list and detail reads. The native checks, permission ceiling, group scope, and registry checkpoint still apply. Write operations and other business channels remain closed.
 - The complete mounted application matched 25 HTTP expectations on a new PostgreSQL database. The synthetic account enrolled via Native Admin, read its permitted project, was refused access to a foreign project and write operation, and returned to Legacy after pilot access was withdrawn.
 - Reproduce with `python scripts/audit/n9_access_sandbox.py -- python ../scripts/audit/n9_access_managed_pilot.py` from the repository root using the backend Python environment. The script asserts that the selected database is disposable.
-- API-05 passes for the read-only synthetic pilot. The targeted admission and project adapter regression passed 92 tests. General Managed serving, packaged-instance verification of the new backend and final documentation remain open. T42 stays in progress.
+- API-05 passes for the read-only synthetic pilot. The targeted admission and project adapter regression passed 92 tests. The packaged backend image also matched all 25 HTTP expectations on independent disposable PostgreSQL. General Managed serving and final documentation remain open. T42 stays in progress.
+
+## Projects and BOQ pilot follow-up
+
+- The default pilot still serves project list and detail reads only. Set `N9_ACCESS_MANAGED_PILOT_SCOPE=projects-boq` on a disposable installation to verify the expanded scope. Endpoint and HTTP method pairs are admitted explicitly. The existing native permission registry and resource adapters determine the permission and scope for each request.
+- The global admission regression first failed because an in-scope BOQ read was refused at the application gate. After the change, 72 focused tests passed, followed by 7 mode and admission tests covering the final guard assertions. BOQ cases include list, detail, export, mutation, missing permissions and permissions split across groups. Unsupported routes, including branch merge, remain closed.
+- The rebuilt image matched 40 HTTP expectations with a fresh database. Native Admin changed and restored the native project-read ceiling. A synthetic Managed Editor could read and update the assigned project, read/create/update BOQs there, and could neither access the unrelated owned project nor delete its own BOQ without an explicit grant. Stored rows confirmed permitted updates and survival after the refused delete. Removal from the pilot denied access until Native Admin explicitly restored Legacy mode.
+- To rerun the expanded source smoke, use the read-pilot command above with `N9_ACCESS_MANAGED_PILOT_SCOPE=projects-boq`. For the packaged run, use the same audit script in the candidate image against a fresh disposable database.
+- The browser still presents the Managed workspace boundary. Browser evidence for actual Managed business flows, final recordings and staging sign-off remain open.
