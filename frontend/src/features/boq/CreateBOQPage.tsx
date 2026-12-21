@@ -25,6 +25,7 @@ interface CreateBOQModalProps {
   open: boolean;
   onClose: () => void;
   defaultProjectId?: string;
+  managedProjectIds?: string[];
 }
 
 type StartMode = 'empty' | 'import';
@@ -72,7 +73,7 @@ const isReadableDate = (value: string): boolean => {
 /** The import answered with a reason we can show: refused, or read nothing. */
 class ImportFailure extends Error {}
 
-export function CreateBOQModal({ open, onClose, defaultProjectId }: CreateBOQModalProps) {
+export function CreateBOQModal({ open, onClose, defaultProjectId, managedProjectIds }: CreateBOQModalProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -81,7 +82,11 @@ export function CreateBOQModal({ open, onClose, defaultProjectId }: CreateBOQMod
   // A caller that names no project gets the one in the top-bar switcher, the
   // project the reader is working in, rather than an empty picker.
   const activeProjectId = useProjectContextStore((s) => s.activeProjectId);
-  const initialProjectId = defaultProjectId || activeProjectId || '';
+  const managed = managedProjectIds !== undefined;
+  const candidateProjectId = defaultProjectId || activeProjectId || '';
+  const initialProjectId = managed
+    ? (managedProjectIds.includes(candidateProjectId) ? candidateProjectId : managedProjectIds[0] ?? '')
+    : candidateProjectId;
   const [selectedProjectId, setSelectedProjectId] = useState(initialProjectId);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -102,11 +107,21 @@ export function CreateBOQModal({ open, onClose, defaultProjectId }: CreateBOQMod
   const [mappingFor, setMappingFor] = useState<{ boqId: string; file: File } | null>(null);
   const mappingImported = useRef(false);
 
-  const { data: projects } = useQuery({
+  const { data: nativeProjects } = useQuery({
     queryKey: ['projects'],
+    enabled: !managed,
     queryFn: () => fetchProjectList<Project[]>(),
     staleTime: 5 * 60_000,
   });
+
+  const { data: managedProjects, isError: managedProjectsError } = useQuery({
+    queryKey: ['projects', 'managed-create-boq', managedProjectIds],
+    queryFn: () => fetchProjectList<Project[]>(),
+    enabled: managed && open,
+    gcTime: 0,
+    staleTime: 0,
+  });
+  const projects = managed ? (managedProjectsError ? [] : managedProjects?.filter(p => managedProjectIds.includes(p.id))) : nativeProjects;
 
   // Sync default project when modal opens or defaultProjectId changes
   useEffect(() => {
@@ -155,7 +170,7 @@ export function CreateBOQModal({ open, onClose, defaultProjectId }: CreateBOQMod
     setError(null);
     setTouched(true);
 
-    if (!selectedProjectId || !effectiveName) return;
+    if (!selectedProjectId || !effectiveName || (managed && !managedProjectIds.includes(selectedProjectId))) return;
     if (startMode === 'import' && !file) return;
     if (baseDateError || taxDateError) return;
 
@@ -289,7 +304,7 @@ export function CreateBOQModal({ open, onClose, defaultProjectId }: CreateBOQMod
       queryClient.invalidateQueries({ queryKey: ['boqs', selectedProjectId] });
       queryClient.invalidateQueries({ queryKey: ['all-boqs'] });
       onClose();
-      navigate(`/boq/${boq.id}`);
+      if (!managed) navigate(`/boq/${boq.id}`);
     } catch (createErr) {
       setError(createErr instanceof Error ? createErr.message : t('toasts.boq_create_failed', { defaultValue: 'Failed to create Bill of Quantities' }));
     } finally {
@@ -425,6 +440,7 @@ export function CreateBOQModal({ open, onClose, defaultProjectId }: CreateBOQMod
               <button
                 type="button"
                 onClick={() => setStartMode('import')}
+                disabled={managed}
                 className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-sm transition-colors ${
                   startMode === 'import'
                     ? 'border-oe-blue bg-oe-blue/5 text-content-primary'

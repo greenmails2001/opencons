@@ -123,11 +123,11 @@ afterEach(() => {
 
 /* ── Helpers ──────────────────────────────────────────────────────── */
 
-function mountList(client: QueryClient) {
+function mountList(client: QueryClient, managed = false) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <BOQListPage />
+        <BOQListPage managed={managed} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -268,4 +268,19 @@ describe('BOQListPage project scope', () => {
       useDemoSessionStore.getState().setDemo(null);
     }
   });
+});
+
+
+it('uses resource capabilities instead of the native role and author exception for Managed actions', async () => {
+  api.get.mockImplementation((url: string) => {
+    if (url.startsWith('/v1/projects/')) return Promise.resolve(PROJECTS.slice(0, 1));
+    if (url.includes('managed-pilot/capabilities/')) return Promise.resolve({ permissions: [] });
+    throw new Error('Unexpected API request: ' + url);
+  });
+  mountList(newClient(), true);
+  await screen.findByText(BOQS['proj-a'][0]!.name);
+  expect(screen.getByRole('button', { name: /new estimate/i })).toBeDisabled();
+  expect(screen.getAllByRole('button', { name: /rename estimate/i }).every(b => (b as HTMLButtonElement).disabled)).toBe(true);
+  expect(screen.queryByTitle('Delete')).toBeNull();
+  expect(api.get.mock.calls.some(([url]) => url === '/v1/documents/file-types-by-project/')).toBe(false);
 });

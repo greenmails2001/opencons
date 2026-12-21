@@ -7,12 +7,13 @@ import { useNavigate, useLocation, useParams, useSearchParams } from 'react-rout
 import {
   Table, Table2, ArrowRight, Copy, Trash2, Plus, Pencil,
   Search, ArrowUpDown, GitCompareArrows, X, Loader2,
-  CalendarDays, LayoutGrid, List, LayoutTemplate,
+  CalendarDays, LayoutGrid, List, LayoutTemplate, Download,
 } from 'lucide-react';
 import { Card, Badge, EmptyState, Skeleton, Button, Breadcrumb, FileTypeChips, DismissibleInfo, IntroRichText, RecoveryCard } from '@/shared/ui';
 import { PageHeader } from '@/shared/ui/PageHeader';
 import { DateDisplay } from '@/shared/ui/DateDisplay';
-import { apiGet } from '@/shared/lib/api';
+import { apiGet, downloadWithAuth } from '@/shared/lib/api';
+import { useManagedCapabilities } from '@/features/n9-access-control/useManagedCapabilities';
 import { fetchProjectList } from '@/shared/lib/projectList';
 import { fmtCompact, fmtNumber, fmtPercent } from '@/shared/lib/formatters';
 import { useNameCollator } from '@/shared/lib/collator';
@@ -437,13 +438,16 @@ export function emptyStateCreateTarget(projectCount: number | undefined): 'modal
   return projectCount === 0 ? 'project' : 'modal';
 }
 
-export function BOQListPage() {
+export function BOQListPage({ managed = false }: { managed?: boolean } = {}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
   const addToast = useToastStore((s) => s.addToast);
   const activeProjectId = useProjectContextStore((s) => s.activeProjectId);
+  const pilotUserId = useAuthStore((s) => s.userId);
+  const pilotScope = useAuthStore((s) => s.managedPilotScope);
+  const pilotKey = managed ? ['managed-pilot', pilotUserId, pilotScope] : [];
   // /projects/:projectId/boq deep-link — pre-filter to that project so the
   // list isn't a tour through every project's BOQs first.
   const { projectId: projectIdFromUrl } = useParams<{ projectId?: string }>();
@@ -455,13 +459,13 @@ export function BOQListPage() {
   // Handle redirect from /projects/:id/boq/new route
   useEffect(() => {
     const state = location.state as { openCreateModal?: boolean; projectId?: string } | null;
-    if (state?.openCreateModal) {
+    if (!managed && state?.openCreateModal) {
       setCreateModalProjectId(state.projectId);
       setCreateModalOpen(true);
       // Clear location state so modal doesn't re-open on navigation
       window.history.replaceState({}, '');
     }
-  }, [location.state]);
+  }, [location.state, managed]);
 
   // Deep link: /boq?positionId=<id> (or the older ?position=<id> from the BIM
   // viewer). A position id alone does not tell us which BOQ owns it, so we
@@ -472,7 +476,7 @@ export function BOQListPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   useEffect(() => {
     const positionId = searchParams.get('positionId') ?? searchParams.get('position');
-    if (!positionId) return;
+    if (managed || !positionId) return;
     let cancelled = false;
     const clearParam = () => {
       setSearchParams(
@@ -507,7 +511,7 @@ export function BOQListPage() {
     return () => {
       cancelled = true;
     };
-  }, [searchParams, navigate, setSearchParams]);
+  }, [searchParams, navigate, setSearchParams, managed]);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ id: string; name: string } | null>(null);
@@ -629,9 +633,11 @@ export function BOQListPage() {
     error: projErrorValue,
     refetch: refetchProjects,
   } = useQuery({
-    queryKey: ['projects'],
+    queryKey: ['projects', ...pilotKey],
     queryFn: () => fetchProjectList<Project[]>(),
-    staleTime: 5 * 60_000,
+    staleTime: managed ? 0 : 5 * 60_000,
+    gcTime: managed ? 0 : undefined,
+    retry: managed ? false : undefined,
   });
 
   const openCreateModal = () => {
@@ -649,6 +655,7 @@ export function BOQListPage() {
 
   const { data: fileTypesByProject } = useQuery({
     queryKey: ['projects-file-types'],
+    enabled: !managed,
     queryFn: () => apiGet<Record<string, string[]>>('/v1/documents/file-types-by-project/'),
     staleTime: 5 * 60_000,
   });
@@ -657,13 +664,13 @@ export function BOQListPage() {
   // not every project's. On prod with 50+ projects, the parallel fan-out
   // was costing 1-2s of skeleton state for no reason.
   // On the hosted demo the open demo's project is the default scope of /boq.
-  const demoScope = useDemoScope();
+  const demoScope = useDemoScope(!managed);
   const scopedProjects = useMemo(
     () =>
-      projectIdFromUrl
+      (projError ? [] : projectIdFromUrl
         ? projects?.filter((p) => p.id === projectIdFromUrl)
-        : scopeToProject(projects, demoScope.projectId, (p) => p.id),
-    [projects, projectIdFromUrl, demoScope.projectId],
+        : scopeToProject(projects, demoScope.projectId, (p) => p.id)),
+    [projects, projectIdFromUrl, demoScope.projectId, projError],
   );
   // A project remembered from outside the demo would empty the demo's list.
   const userProjectFilter =
@@ -675,7 +682,9 @@ export function BOQListPage() {
     isError: boqError,
     error: boqErrorValue,
   } = useQuery({
-    queryKey: ['all-boqs', scopedProjects?.map((p) => p.id).join(',')],
+    queryKey: ['all-boqs', ...pilotKey, scopedProjects?.map((p) => p.id).join(',')],
+    gcTime: managed ? 0 : undefined,
+    retry: managed ? false : undefined,
     queryFn: async (): Promise<{ rows: BOQWithProject[]; skippedProjectIds: string[] }> => {
       if (!scopedProjects || scopedProjects.length === 0) return { rows: [], skippedProjectIds: [] };
 
@@ -711,19 +720,24 @@ export function BOQListPage() {
       );
       return { rows, skippedProjectIds: skippedBoqListProjectIds(requested, byProject) };
     },
-    enabled: !!scopedProjects && scopedProjects.length > 0,
+    enabled: !projError && !!scopedProjects && scopedProjects.length > 0,
   });
   // A failed refetch keeps the previous answer in `data`. Nothing on this page
   // may go on showing it, the stat cards included, once the list is known to
   // be out of date, so the page reads no data at all while the query is in error.
-  const allBoqs = boqError ? undefined : boqData?.rows;
+  const allBoqs = boqError || projError ? undefined : boqData?.rows;
+  const allows = useManagedCapabilities(managed ? [
+    ...(projects ?? []).map(p => ({kind: "project" as const, id: p.id})),
+    ...(allBoqs ?? []).map(b => ({kind: "boq" as const, id: b.id})),
+  ] : []);
+  const createProjectIds = managed && !projError ? (projects ?? []).filter(p => allows("project", p.id, "boq.create")).map(p => p.id) : [];
   const skippedProjects = useMemo(() => {
     const ids = boqError ? [] : (boqData?.skippedProjectIds ?? []);
     return ids.map((id) => ({ id, name: scopedProjects?.find((p) => p.id === id)?.name || id }));
   }, [boqError, boqData, scopedProjects]);
 
   // Seed demo presence when collaboration module is enabled and BOQs load
-  const isCollabEnabled = useModuleStore((s) => s.isModuleEnabled('collaboration'));
+  const isCollabEnabled = useModuleStore((s) => !managed && s.isModuleEnabled('collaboration'));
   // The GAEB Exchange module keeps no sidebar entry of its own, so the way in
   // for someone who has not opened a BOQ yet - the estimator who just received
   // an X83 and has nothing to open - is here (Issue #439).
@@ -846,6 +860,14 @@ export function BOQListPage() {
 
   /* ── Mutations ────────────────────────────────────────────────────── */
 
+  const exportCsv = async (id: string) => {
+    try {
+      await downloadWithAuth(`/api/v1/boq/boqs/${id}/export/csv`, `BOQ-${id}.csv`);
+    } catch (error) {
+      addToast({ type: "error", title: error instanceof Error ? error.message : "Export failed" });
+    }
+  };
+
   const duplicateMutation = useMutation({
     mutationFn: (boqId: string) => boqApi.duplicateBoq(boqId),
     onSuccess: () => {
@@ -929,6 +951,7 @@ export function BOQListPage() {
           top app bar. The page renders only its subtitle (left) and the
           page actions (right). */}
       <PageHeader
+        showDataPaths={!managed}
         srTitle={t('boq.title')}
         subtitle={
           /*
@@ -971,6 +994,7 @@ export function BOQListPage() {
               size="sm"
               icon={<Plus size={14} />}
               onClick={openCreateModal}
+              disabled={managed && createProjectIds.length === 0}
             >
               {t('boq.new_estimate', { defaultValue: 'New Estimate' })}
             </Button>
@@ -978,7 +1002,7 @@ export function BOQListPage() {
         }
       />
 
-      <DismissibleInfo
+      {!managed && <DismissibleInfo
         storageKey="boq"
         title={t('boq.intro_title', { defaultValue: 'Every work item priced and totalled' })}
         more={t('boq.intro_more', { defaultValue: '' }) ? <IntroRichText text={t('boq.intro_more')} /> : undefined}
@@ -1020,7 +1044,7 @@ export function BOQListPage() {
           defaultValue:
             'List the work items, quantities and unit rates for a project and watch them roll up to a live total. Rates come from the cost database and quantities from BIM or PDF takeoff, and the finished estimate feeds validation, the budget and tender packages.',
         })}
-      </DismissibleInfo>
+      </DismissibleInfo>}
 
       {/* Projects the register left out because they were archived or
           unshared after the project list loaded. Named above the totals, so
@@ -1259,7 +1283,7 @@ export function BOQListPage() {
           icon={<Table size={28} strokeWidth={1.5} />}
           title={t('boq.no_boqs', { defaultValue: 'No BOQs yet' })}
           description={t('boq.no_boqs_hint', { defaultValue: 'A Bill of Quantities is the foundation of your estimate. Start by creating a project, then add sections (trade groups) and positions (work items) with quantities and rates.' })}
-          action={{
+          action={managed && createProjectIds.length === 0 ? undefined : {
             label: t('boq.create_boq', { defaultValue: 'Create BOQ' }),
             onClick: () => {
               if (emptyStateCreateTarget(projects?.length) === 'project') navigate('/projects/new');
@@ -1294,14 +1318,14 @@ export function BOQListPage() {
                 onClick={() => {
                   if (compareMode && selectedForCompare && selectedForCompare.id !== boq.id) {
                     handleCompareClick(boq.id, boq.currency);
-                  } else if (!compareMode) {
+                  } else if (!compareMode && !managed) {
                     navigate(`/boq/${boq.id}`);
                   }
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    if (!compareMode) navigate(`/boq/${boq.id}`);
+                    if (!compareMode && !managed) navigate(`/boq/${boq.id}`);
                   }
                 }}
               >
@@ -1362,29 +1386,31 @@ export function BOQListPage() {
                   </button>
                   <button
                     onClick={() => setRenameTarget({ id: boq.id, name: boq.name })}
-                    className="flex h-7 w-7 items-center justify-center rounded-md text-content-tertiary hover:text-oe-blue-text hover:bg-oe-blue-subtle transition-all"
+                    disabled={managed && !allows("boq", boq.id, "boq.update")}
+                    className="flex h-7 w-7 items-center justify-center rounded-md text-content-tertiary hover:text-oe-blue-text hover:bg-oe-blue-subtle transition-all disabled:opacity-40"
                     title={t('boq.rename', { defaultValue: 'Rename estimate' })}
                     aria-label={t('boq.rename', { defaultValue: 'Rename estimate' })}
                   >
                     <Pencil size={14} />
                   </button>
-                  <button
+                  {!managed && <button
                     onClick={() => setTemplateTarget({ id: boq.id, name: boq.name })}
                     className="flex h-7 w-7 items-center justify-center rounded-md text-content-tertiary hover:text-oe-blue-text hover:bg-oe-blue-subtle transition-all"
                     title={t('boq_templates.save_as_template', { defaultValue: 'Save as template' })}
                     aria-label={t('boq_templates.save_as_template', { defaultValue: 'Save as template' })}
                   >
                     <LayoutTemplate size={14} />
-                  </button>
-                  <button
+                  </button>}
+                  {!managed && <button
                     onClick={() => duplicateMutation.mutate(boq.id)}
                     disabled={duplicateMutation.isPending}
                     className="flex h-7 w-7 items-center justify-center rounded-md text-content-tertiary hover:text-oe-blue-text hover:bg-oe-blue-subtle transition-all disabled:opacity-40"
                     title={t('boq.duplicate', { defaultValue: 'Duplicate' })}
                   >
                     <Copy size={14} />
-                  </button>
-                  {canDeleteBoq(userRole, userId, boq) && (
+                  </button>}
+                  {managed && allows("boq", boq.id, "boq.export") && <Button size="sm" variant="ghost" icon={<Download size={14} />} onClick={() => void exportCsv(boq.id)}>CSV</Button>}
+                  {(managed ? allows("boq", boq.id, "boq.delete") : canDeleteBoq(userRole, userId, boq)) && (
                     <button
                       onClick={() => setConfirmDeleteId(boq.id)}
                       className="flex h-7 w-7 items-center justify-center rounded-md text-content-tertiary hover:text-semantic-error hover:bg-semantic-error-bg transition-all"
@@ -1406,14 +1432,14 @@ export function BOQListPage() {
           {paginatedBoqs.map((boq, i) => (
             <Card
               key={boq.id}
-              hoverable
+              hoverable={!managed}
               padding="none"
               className={`group relative flex h-full flex-col cursor-pointer animate-card-in overflow-hidden border-l-4 ${valueBorderColor(boq.grandTotal)} ${selectedForCompare?.id === boq.id ? 'ring-2 ring-oe-blue' : ''}`}
               style={{ animationDelay: `${50 + i * 30}ms` }}
               onClick={() => {
                 if (compareMode && selectedForCompare && selectedForCompare.id !== boq.id) {
                   handleCompareClick(boq.id, boq.currency);
-                } else if (!compareMode) {
+                } else if (!compareMode && !managed) {
                   navigate(`/boq/${boq.id}`);
                 }
               }}
@@ -1512,7 +1538,7 @@ export function BOQListPage() {
                       </button>
 
                       {/* CONN-34: build a 4D schedule straight from this BOQ. */}
-                      <button
+                      {!managed && <button
                         onClick={(e) => {
                           e.stopPropagation();
                           navigate(
@@ -1523,34 +1549,36 @@ export function BOQListPage() {
                         title={t('boq.build_schedule', { defaultValue: 'Build schedule from this BOQ' })}
                       >
                         <CalendarDays size={14} />
-                      </button>
+                      </button>}
 
                       <button
                         onClick={(e) => { e.stopPropagation(); setRenameTarget({ id: boq.id, name: boq.name }); }}
+                        disabled={managed && !allows("boq", boq.id, "boq.update")}
                         className="flex h-7 w-7 items-center justify-center rounded-md text-content-tertiary hover:text-oe-blue-text hover:bg-oe-blue-subtle transition-all"
                         title={t('boq.rename', { defaultValue: 'Rename estimate' })}
                         aria-label={t('boq.rename', { defaultValue: 'Rename estimate' })}
                       >
                         <Pencil size={14} />
                       </button>
-                      <button
+                      {!managed && <button
                         onClick={(e) => { e.stopPropagation(); setTemplateTarget({ id: boq.id, name: boq.name }); }}
                         className="flex h-7 w-7 items-center justify-center rounded-md text-content-tertiary hover:text-oe-blue-text hover:bg-oe-blue-subtle transition-all"
                         title={t('boq_templates.save_as_template', { defaultValue: 'Save as template' })}
                         aria-label={t('boq_templates.save_as_template', { defaultValue: 'Save as template' })}
                       >
                         <LayoutTemplate size={14} />
-                      </button>
-                      <button
+                      </button>}
+                      {!managed && <button
                         onClick={(e) => { e.stopPropagation(); duplicateMutation.mutate(boq.id); }}
                         disabled={duplicateMutation.isPending}
                         className="flex h-7 w-7 items-center justify-center rounded-md text-content-tertiary hover:text-oe-blue-text hover:bg-oe-blue-subtle transition-all disabled:opacity-40"
                         title={t('boq.duplicate', { defaultValue: 'Duplicate' })}
                       >
                         <Copy size={14} />
-                      </button>
+                      </button>}
 
-                      {canDeleteBoq(userRole, userId, boq) && (
+                      {managed && allows("boq", boq.id, "boq.export") && <Button size="sm" variant="ghost" icon={<Download size={14} />} onClick={(e) => { e.stopPropagation(); void exportCsv(boq.id); }}>CSV</Button>}
+                      {(managed ? allows("boq", boq.id, "boq.delete") : canDeleteBoq(userRole, userId, boq)) && (
                         <button
                           onClick={(e) => { e.stopPropagation(); setConfirmDeleteId(boq.id); }}
                           className="flex h-7 w-7 items-center justify-center rounded-md text-content-tertiary hover:text-semantic-error hover:bg-semantic-error-bg transition-all"
@@ -1563,10 +1591,10 @@ export function BOQListPage() {
 
                     {/* Open affordance — appears on hover so the card reads as
                         clickable without adding permanent clutter. */}
-                    <span className="inline-flex items-center gap-1 pr-1 text-2xs font-semibold text-oe-blue-text opacity-0 transition-opacity group-hover:opacity-100">
+                    {!managed && <span className="inline-flex items-center gap-1 pr-1 text-2xs font-semibold text-oe-blue-text opacity-0 transition-opacity group-hover:opacity-100">
                       {t('boq.open', { defaultValue: 'Open' })}
                       <ArrowRight size={14} />
-                    </span>
+                    </span>}
                   </>
                 )}
               </div>
@@ -1663,7 +1691,8 @@ export function BOQListPage() {
 
       {/* Create BOQ modal */}
       <CreateBOQModal
-        open={createModalOpen}
+        open={createModalOpen && (!managed || createProjectIds.length > 0)}
+        managedProjectIds={managed ? createProjectIds : undefined}
         onClose={() => setCreateModalOpen(false)}
         defaultProjectId={createModalProjectId}
       />

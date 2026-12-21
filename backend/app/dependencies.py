@@ -1247,11 +1247,11 @@ async def managed_http_admission(conn: HTTPConnection, payload: OptionalUserPayl
     facts = payload.facts
     if getattr(conn.state, "verified_permission_subject", None) is not facts:
         raise HTTPException(401, "Verified user required")
-    from app.modules.users.router import get_me, list_my_sessions, revoke_my_session
+    from app.modules.users.router import get_me, get_managed_pilot_capabilities, list_my_sessions, revoke_my_session
 
     # The native handler derives its owner from the same verified bearer.
     endpoint, method = conn.scope.get("endpoint"), conn.scope.get("method")
-    self_service = (method == "GET" and endpoint in (get_me, list_my_sessions)) or (
+    self_service = (method == "GET" and endpoint in (get_me, get_managed_pilot_capabilities, list_my_sessions)) or (
         method == "DELETE" and endpoint is revoke_my_session
     )
     pilot_operation = False

@@ -83,7 +83,7 @@ export interface InstalledPacksResponse {
  */
 export function usePartnerPack(projectId?: string | null) {
   // The endpoint needs a session; asking before sign-in only logs a 401.
-  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated && s.authzStatus === 'ready' && s.authzMode !== 'MANAGED');
   return useQuery<PartnerPackResponse>({
     queryKey: projectId ? ['partner-pack', 'current', projectId] : ['partner-pack', 'current'],
     queryFn: () =>

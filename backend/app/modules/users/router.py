@@ -868,6 +868,25 @@ async def get_me(
     )
 
 
+@router.get("/me/managed-pilot/capabilities/")
+async def get_managed_pilot_capabilities(
+    request: Request, response: Response, payload: CurrentUserPayload, session: SessionDep,
+    project_id: uuid.UUID | None = None, boq_id: uuid.UUID | None = None,
+) -> dict[str, list[str]]:
+    from app.core.managed_permission import VerifiedJwtPayload, managed_self_service_revision
+    from app.modules.n9_access_control.pilot import pilot_capabilities
+
+    if not isinstance(payload, VerifiedJwtPayload):
+        raise HTTPException(401, "Verified user required")
+    facts = payload.facts
+    if getattr(request.state, "verified_permission_subject", None) is not facts:
+        raise HTTPException(401, "Verified user required")
+    if await managed_self_service_revision(session, facts.user_id, facts.native_role) is None:
+        raise HTTPException(403, "Managed pilot unavailable")
+    response.headers["Cache-Control"] = "no-store"
+    return {"permissions": await pilot_capabilities(request, session, facts, project_id, boq_id)}
+
+
 @router.patch("/me/", response_model=UserResponse)
 async def update_me(
     data: UserUpdate,

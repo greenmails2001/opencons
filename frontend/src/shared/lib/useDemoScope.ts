@@ -14,14 +14,15 @@ export interface DemoScope extends DemoScopeState {
   setShowAll: (showAll: boolean) => void;
 }
 
-export function useDemoScope(): DemoScope {
+export function useDemoScope(enabled = true): DemoScope {
   const { data: sys } = useQuery<{ demo_mode?: boolean }>({
     queryKey: ['system-status'],
     queryFn: () => apiGet<{ demo_mode?: boolean }>('/system/status'),
     retry: false,
     staleTime: Infinity,
+    enabled,
   });
-  const demoMode = sys?.demo_mode === true;
+  const demoMode = enabled && sys?.demo_mode === true;
   const slug = useDemoSessionStore((s) => s.slug);
   const showAll = useDemoSessionStore((s) => s.showAll);
   const setShowAll = useDemoSessionStore((s) => s.setShowAll);

@@ -1297,7 +1297,7 @@ export default function App() {
   // this reconciles. Re-run after auth changes so a freshly signed-in user
   // immediately sees their workspace brand.
   useEffect(() => {
-    void useBrandingStore.getState().hydrateFromServer();
+    if (!isAuthenticated || businessAdmitted) void useBrandingStore.getState().hydrateFromServer();
     // Account-level preferences are a user-scoped endpoint, so only pull them
     // once the user is authenticated. Firing this before sign-in 401s on
     // /v1/users/me/preferences/ and, though the store swallows the error, the
@@ -1305,7 +1305,7 @@ export default function App() {
     if (businessAdmitted) {
       void usePreferencesStore.getState().hydrateFromServer();
     }
-  }, [businessAdmitted]);
+  }, [businessAdmitted, isAuthenticated]);
 
   // Enabled modules are saved per account, so a new browser has to ask for
   // them before routes of locally-off modules can answer (they wait meanwhile).

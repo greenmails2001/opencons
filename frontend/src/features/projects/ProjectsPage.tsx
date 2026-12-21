@@ -1201,6 +1201,7 @@ export function ProjectCard({
   fileTypes,
   style,
   onDeleted,
+  managedActions,
 }: {
   project: Project;
   boqStats?: ProjectBOQStats;
@@ -1208,6 +1209,7 @@ export function ProjectCard({
   fileTypes?: string[];
   style?: React.CSSProperties;
   onDeleted?: () => void;
+  managedActions?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -1387,6 +1389,7 @@ export function ProjectCard({
     return typeof v === 'number' && v > 0 ? v : 0;
   })();
 
+  const managed = managedActions !== undefined;
   const isArchived = project.status === 'archived';
   const mapEnabled = useWidgetSettingsStore((s) => s.projectMapEnabled);
   const weatherEnabled = useWidgetSettingsStore((s) => s.projectWeatherEnabled);
@@ -1411,9 +1414,9 @@ export function ProjectCard({
       style={style}
       // An archived (deleted) project has no page to open: the project route
       // answers 404 for it. Its card offers Restore instead.
-      onClick={isArchived ? undefined : () => void openProject(project.id, project.name)}
+      onClick={managed || isArchived ? undefined : () => void openProject(project.id, project.name)}
     >
-      {mapEnabled && !isArchived && (
+      {!managed && mapEnabled && !isArchived && (
         <div className="relative min-h-24" onClick={(e) => e.stopPropagation()}>
           <ProjectMap
             variant="card"
@@ -1465,7 +1468,7 @@ export function ProjectCard({
             {project.status && project.status !== 'active' && (
               <ProjectStatusBadge status={project.status} dot={false} />
             )}
-            <PinButton projectId={project.id} />
+            {!managed && <><PinButton projectId={project.id} />
             <button
               type="button"
               className="flex h-7 w-7 min-h-[44px] min-w-[44px] items-center justify-center rounded-md text-content-tertiary hover:bg-surface-secondary transition-colors"
@@ -1481,7 +1484,7 @@ export function ProjectCard({
               aria-expanded={menuOpen}
             >
               <MoreHorizontal size={14} />
-            </button>
+            </button></>}
           </div>
         </div>
 
@@ -1621,7 +1624,7 @@ export function ProjectCard({
           <ProjectColorDot color={projectColor(project)} />
           <span className="truncate">{project.name}</span>
         </h3>
-        {isArchived && (
+        {!managed && isArchived && (
           <div
             className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-border-light bg-surface-secondary px-3 py-2"
             onClick={(e) => e.stopPropagation()}
@@ -1716,8 +1719,9 @@ export function ProjectCard({
           </div>
         </div>
       )}
+      {managed && <div className="border-t border-border-light px-4 py-3">{managedActions}</div>}
       <div className="border-t border-border-light px-5 py-3">
-        {weatherEnabled && cardCoords && (
+        {!managed && weatherEnabled && cardCoords && (
           <div className="mb-2" onClick={(e) => e.stopPropagation()}>
             <ProjectWeather
               variant="summary"

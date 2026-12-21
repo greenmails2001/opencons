@@ -1,9 +1,13 @@
 """Explicit, bearer-only pilot for the reviewed native project and BOQ handlers."""
 
+import json
 import os
 from uuid import UUID
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.managed_permission import JwtFacts, restrict_verified_permission
 
 from app.config import get_settings
 from app.core.module_loader import module_loader
@@ -83,3 +87,60 @@ def available_pilot_scope(app: FastAPI, user_id: UUID) -> str | None:
     if pilot_user_allowed(user_id) and pilot_is_bound(app):
         return _configured_scope()
     return None
+
+
+# The selectors identify resource types, while the reviewed contracts supply
+# the permission keys. Clients cannot select an arbitrary handler or key.
+_PROJECT_CAPABILITIES = (
+    (projects.get_project, "GET"),
+    (projects.update_project, "PATCH"),
+    (boq.create_boq, "POST"),
+    (boq.list_boqs, "GET"),
+)
+_BOQ_CAPABILITIES = (
+    (boq.get_boq, "GET"),
+    (boq.update_boq, "PATCH"),
+    (boq.delete_boq, "DELETE"),
+    (boq.export_boq_csv, "GET"),
+)
+
+
+async def pilot_capabilities(
+    request: Request, session: AsyncSession, facts: JwtFacts,
+    project_id: UUID | None, boq_id: UUID | None,
+) -> list[str]:
+    """Evaluate reviewed resource adapters without executing business handlers."""
+    if not available_pilot_scope(request.app, facts.user_id):
+        raise HTTPException(403, "Managed pilot unavailable")
+    if (project_id is None) == (boq_id is None):
+        raise HTTPException(422, "Select one resource")
+    contracts = _contracts()
+    operations = _PROJECT_CAPABILITIES if project_id is not None else _BOQ_CAPABILITIES
+    path = {"project_id": str(project_id)} if project_id is not None else {"boq_id": str(boq_id)}
+    body = json.dumps({"project_id": str(project_id)} if project_id is not None else {}).encode()
+
+    allowed = []
+    for endpoint, method in operations:
+        key = contracts.get((endpoint, method))
+        if key is None:
+            continue
+        # Use only server-constructed, non-mutating probe inputs. The same
+        # native resource resolver and policy gate run at the actual handler.
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        probe = Request({
+            **request.scope, "endpoint": endpoint, "method": method,
+            "path_params": path, "query_string": f"project_id={project_id}".encode(),
+            "state": {},
+        }, receive)
+        try:
+            managed = await restrict_verified_permission(session, facts, probe, key)
+            if not managed:
+                raise HTTPException(403, "Managed pilot unavailable")
+        except HTTPException as exc:
+            if exc.status_code in (403, 404):
+                continue
+            raise
+        allowed.append(key)
+    return sorted(set(allowed))

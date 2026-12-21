@@ -47,6 +47,7 @@ export interface PageHeaderProps {
    */
   srTitle?: string;
   className?: string;
+  showDataPaths?: boolean;
 }
 
 function HeaderSlot() {
@@ -145,7 +146,7 @@ function HeaderActions({ actions }: { actions: ReactNode }) {
   );
 }
 
-export function PageHeader({ subtitle, actions, srTitle, className }: PageHeaderProps) {
+export function PageHeader({ subtitle, actions, srTitle, className, showDataPaths = true }: PageHeaderProps) {
   if (!subtitle && !actions) {
     // srTitle-only pages (chat / full-bleed surfaces) still need the a11y
     // heading, but NOT the min-h-9 row - that rendered as an empty 36px
@@ -180,7 +181,7 @@ export function PageHeader({ subtitle, actions, srTitle, className }: PageHeader
         <DataPathsSlotContext.Provider value={guideInActions ? 'guide' : 'header'}>
           {actions && <HeaderActions actions={actions} />}
           {/* No guide button among the actions: the header carries Data paths itself. */}
-          {!guideInActions && (
+          {showDataPaths && !guideInActions && (
             <ButtonSizeOverrideContext.Provider value="md">
               <DataPathsButton />
             </ButtonSizeOverrideContext.Provider>

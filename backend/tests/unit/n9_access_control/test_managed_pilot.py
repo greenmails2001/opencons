@@ -67,6 +67,13 @@ async def test_managed_pilot_native_http(case, monkeypatch):
         assert me.status_code == 200, me.text
         assert me.json()["managed_pilot_scope"] == "project-read"
         assert me.json()["permissions"] == []
+        cap = "/users/me/managed-pilot/capabilities/"
+        response = await client.get(cap, params={"project_id": str(project.id)}, headers=member)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"permissions": ["projects.read"]}
+        assert (await client.get(cap, params={"project_id": str(other_id)}, headers=member)).json() == {"permissions": []}
+        assert (await client.get(cap, params={"project_id": str(project.id)}, headers=actor)).status_code == 403
+        assert (await client.get(cap, headers=member)).status_code == 422
         result = await client.get("/projects/", headers=member)
         assert result.status_code == 200, result.text
         assert [p["id"] for p in result.json()] == [str(project.id)]
@@ -85,6 +92,7 @@ async def test_managed_pilot_native_http(case, monkeypatch):
             membership = (await session.scalars(select(GroupMember))).one()
             membership.active = False
         assert (await client.get(f"/projects/{project.id}", headers=member)).status_code == 403
+        assert (await client.get(cap, params={"project_id": str(project.id)}, headers=member)).json() == {"permissions": []}
         async with factory.begin() as session:
             membership = (await session.scalars(select(GroupMember))).one()
             membership.active = True
