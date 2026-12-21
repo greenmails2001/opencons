@@ -23,7 +23,9 @@ def _view(policy: UserPolicy) -> UserModeView:
     return UserModeView(id=policy.id, user_id=policy.user_id, mode=policy.mode, revision=policy.revision)
 
 
-async def get_user_mode(session: AsyncSession, *, actor_id: UUID | str, user_id: UUID) -> UserModeStatus:
+async def get_user_mode(
+    session: AsyncSession, *, actor_id: UUID | str, user_id: UUID, pilot_scope: str | None = None
+) -> UserModeStatus:
     await require_native_admin(session, actor_id)
     target = await session.get(User, user_id, populate_existing=True)
     if target is None or target.deleted_at is not None:
@@ -31,14 +33,22 @@ async def get_user_mode(session: AsyncSession, *, actor_id: UUID | str, user_id:
     if _resolve_role(target.role) is Role.ADMIN:
         return UserModeStatus(user_id=user_id, mode="NATIVE_ADMIN", revision=0)
     namespace = installation_namespace()
+    if pilot_scope:
+        if not target.is_active or _resolve_role(target.role) not in PROFILE_BASE_ROLES:
+            pilot_scope = None
+        else:
+            try:
+                await require_checkpoint(session, namespace)
+            except PolicyUnavailableError:
+                pilot_scope = None
     policies = (await session.scalars(select(UserPolicy).where(UserPolicy.user_id == user_id))).all()
     if not policies:
-        return UserModeStatus(user_id=user_id, mode="LEGACY", revision=0)
+        return UserModeStatus(user_id=user_id, mode="LEGACY", revision=0, pilot_scope=pilot_scope)
     revision = await current_policy_revision(session, namespace)
     policy = policies[0]
     if len(policies) != 1 or policy.tenant_id != namespace or not 1 <= policy.revision <= revision:
         raise policy_error(503, "POLICY_UNAVAILABLE")
-    return UserModeStatus(user_id=user_id, mode=policy.mode, revision=policy.revision)
+    return UserModeStatus(user_id=user_id, mode=policy.mode, revision=policy.revision, pilot_scope=pilot_scope)
 
 
 async def update_user_mode(

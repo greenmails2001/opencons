@@ -21,7 +21,8 @@ export type GroupPolicy = {
   scopes: Scope[];
   caps: { modules: Record<string, Cap>; denied_keys: string[] };
 };
-export type Mode = { user_id: string; mode: 'LEGACY' | 'MANAGED' | 'NATIVE_ADMIN'; revision: number };
+export type PilotScope = 'project-read' | 'projects-boq';
+export type Mode = { pilot_scope?: PilotScope | null; user_id: string; mode: 'LEGACY' | 'MANAGED' | 'NATIVE_ADMIN'; revision: number };
 export type User = { id: string; email: string; full_name: string; role: string; is_active: boolean };
 
 export const n9Api = {

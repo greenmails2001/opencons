@@ -42,6 +42,7 @@ class UserModeView(PolicyDTO):
 class UserModeStatus(PolicyDTO):
     user_id: UUID
     mode: Literal["LEGACY", "MANAGED", "NATIVE_ADMIN"]
+    pilot_scope: Literal["project-read", "projects-boq"] | None = None
     revision: Annotated[int, Field(strict=True, ge=0)]
 
 

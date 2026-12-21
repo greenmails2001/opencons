@@ -12,7 +12,7 @@ export function UserModePanel({ user }: { user: { id: string; role: string; is_a
   const enabled = useAccessControlEnabled();
   const nativeAdmin = normalizeRole(user.role) === 'admin';
   const client = useQueryClient();
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState<'LEGACY' | 'MANAGED' | null>(null);
   const [project, setProject] = useState('');
   const projects = useQuery({
     queryKey: ['n9-access-control', 'projects'], queryFn: n9Api.projects,
@@ -30,11 +30,12 @@ export function UserModePanel({ user }: { user: { id: string; role: string; is_a
   });
   const change = useMutation({
     mutationFn: () => {
-      if (!mode.data || mode.data.mode !== 'MANAGED') throw new Error('No Managed policy selected');
-      return n9Api.setMode(mode.data, 'LEGACY');
+      if (!mode.data || !confirm || mode.data.mode === confirm) throw new Error('No mode change selected');
+      if (confirm === 'MANAGED' && !mode.data.pilot_scope) throw new Error('Managed pilot unavailable');
+      return n9Api.setMode(mode.data, confirm);
     },
     onSuccess: async () => {
-      setConfirm(false);
+      setConfirm(null);
       await client.invalidateQueries({ queryKey: ['n9-access-control', 'mode', user.id] });
     },
   });
@@ -62,15 +63,23 @@ export function UserModePanel({ user }: { user: { id: string; role: string; is_a
         </tr>)}</tbody>
       </table>
     </div>}
-    <p className="text-sm text-content-secondary">
-      {t('n9_access.enrollment_pending', { defaultValue: 'Managed enrollment is pending authorization acceptance.' })}
-    </p>
-    {mode.data?.mode === 'MANAGED' && <Button size="sm" disabled={!user.is_active || change.isPending} onClick={() => setConfirm(true)}>
+    {mode.data?.mode === 'LEGACY' && (mode.data.pilot_scope
+      ? <Button size="sm" disabled={!user.is_active || change.isPending} onClick={() => setConfirm('MANAGED')}>
+        {t('n9_access.enable_pilot', { defaultValue: 'Enable Managed pilot' })}
+      </Button>
+      : <p className="text-sm text-content-secondary">
+        {t('n9_access.enrollment_pending', { defaultValue: 'Managed enrollment is pending authorization acceptance.' })}
+      </p>)}
+    {mode.data?.mode === 'MANAGED' && <Button size="sm" disabled={!user.is_active || change.isPending} onClick={() => setConfirm('LEGACY')}>
       {t('n9_access.restore_legacy', { defaultValue: 'Restore Legacy mode' })}
     </Button>}
-    <ConfirmDialog open={confirm} title={t('n9_access.restore_legacy', { defaultValue: 'Restore Legacy mode' })}
-      message={t('n9_access.restore_legacy_hint', { defaultValue: 'This restores the native role authorization for this user.' })}
-      onConfirm={() => change.mutate()} onCancel={() => setConfirm(false)} loading={change.isPending}
+    <ConfirmDialog open={confirm !== null} title={confirm === 'MANAGED'
+      ? t('n9_access.enable_pilot', { defaultValue: 'Enable Managed pilot' })
+      : t('n9_access.restore_legacy', { defaultValue: 'Restore Legacy mode' })}
+      message={confirm === 'MANAGED'
+        ? t('n9_access.enable_pilot_hint', { defaultValue: 'This account will use assigned profiles and groups within the configured pilot ({{scope}}). Other operations are denied.', scope: mode.data?.pilot_scope })
+        : t('n9_access.restore_legacy_hint', { defaultValue: 'This restores the native role authorization for this user.' })}
+      onConfirm={() => change.mutate()} onCancel={() => setConfirm(null)} loading={change.isPending}
       confirmLabel={t('common.confirm', { defaultValue: 'Confirm' })} variant="warning" />
   </Card>;
 }

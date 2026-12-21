@@ -69,3 +69,10 @@ Follow-up packaged browser run at isolated port used a temporary synthetic Profi
 - The rebuilt image matched 40 HTTP expectations with a fresh database. Native Admin changed and restored the native project-read ceiling. A synthetic Managed Editor could read and update the assigned project, read/create/update BOQs there, and could neither access the unrelated owned project nor delete its own BOQ without an explicit grant. Stored rows confirmed permitted updates and survival after the refused delete. Removal from the pilot denied access until Native Admin explicitly restored Legacy mode.
 - To rerun the expanded source smoke, use the read-pilot command above with `N9_ACCESS_MANAGED_PILOT_SCOPE=projects-boq`. For the packaged run, use the same audit script in the candidate image against a fresh disposable database.
 - The browser still presents the Managed workspace boundary. Browser evidence for actual Managed business flows, final recordings and staging sign-off remain open.
+
+## Managed browser pilot follow-up
+
+- Native Admin opened User Management > Module Access, confirmed Enable Managed pilot, and saw the fixture account move from LEGACY to MANAGED. The server exposes the control only when the target is eligible, explicitly listed and the native registry checkpoint is valid.
+- The fixture Editor signed in through the login form and saw one project at a 411 px viewport. The unauthorized project was absent. Project detail returned HTTP 200. BOQ returned HTTP 403 before the group received a Profile with BOQ read and returned HTTP 200 afterward. The native table displayed the newly created fixture BOQ.
+- Native Admin confirmed Restore Legacy mode in the browser and the panel returned to LEGACY. Both mode changes returned HTTP 200.
+- Frontend regression passed 34 tests. PostgreSQL admission and mode regression passed 21 tests. Browser used Vite with the isolated packaged backend and a restored synthetic pilot database. Full frontend build hit the configured Node heap limit during the first attempt. Packaged frontend verification, native matrix save in the browser and final guides are open.

@@ -15,6 +15,7 @@ from app.modules.n9_access_control.pilot import bind_managed_pilot
 from app.modules.n9_access_control.router import router
 from app.modules.projects import router as projects
 from app.modules.projects.models import Project
+from app.modules.users import router as users
 from app.modules.users.models import User
 from app.modules.users.service import create_access_token
 
@@ -43,6 +44,7 @@ async def test_managed_pilot_native_http(case, monkeypatch):
     app = FastAPI(dependencies=[Depends(managed_http_admission)])
     app.include_router(router, prefix="/admin")
     app.include_router(projects.router, prefix="/projects")
+    app.include_router(users.router, prefix="/users")
     bind_managed_pilot(app)
 
     @app.get("/unknown")
@@ -56,9 +58,15 @@ async def test_managed_pilot_native_http(case, monkeypatch):
         actor = headers(admin)
         member = headers(user)
         mode = f"/admin/users/{user.id}/mode/"
+        status = await client.get(mode, headers=actor)
+        assert status.json()["pilot_scope"] == "project-read"
         response = await client.put(mode, headers=actor, json={"mode": "MANAGED", "expected_revision": 2})
         assert response.status_code == 200, response.text
         assert response.json()["mode"] == "MANAGED"
+        me = await client.get("/users/me/", headers=member)
+        assert me.status_code == 200, me.text
+        assert me.json()["managed_pilot_scope"] == "project-read"
+        assert me.json()["permissions"] == []
         result = await client.get("/projects/", headers=member)
         assert result.status_code == 200, result.text
         assert [p["id"] for p in result.json()] == [str(project.id)]
@@ -67,6 +75,7 @@ async def test_managed_pilot_native_http(case, monkeypatch):
         assert (await client.patch(f"/projects/{project.id}", headers=member, json={"name": "denied"})).status_code == 403
         assert (await client.get("/unknown", headers=member)).status_code == 403
         monkeypatch.setenv("N9_ACCESS_MANAGED_PILOT_SCOPE", "unknown")
+        assert (await client.get("/users/me/", headers=member)).json()["managed_pilot_scope"] is None
         assert (await client.get("/projects/", headers=member)).status_code == 403
         monkeypatch.setenv("N9_ACCESS_MANAGED_PILOT_SCOPE", "projects-boq")
         assert (await client.patch(f"/projects/{project.id}", headers=member, json={"name": "denied"})).status_code == 403

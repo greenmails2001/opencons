@@ -15,7 +15,7 @@ from app.modules.n9_access_control import (
     registry_checkpoint,
 )
 from app.modules.n9_access_control.mutation import POLICY_REVISION_HEADER, pending_policy_revision
-from app.modules.n9_access_control.pilot import pilot_is_bound
+from app.modules.n9_access_control.pilot import available_pilot_scope, pilot_is_bound
 from app.modules.n9_access_control.policy_audit import GroupSnapshot, PolicyAuditEvent, get_policy_history
 from app.modules.n9_access_control.schemas import (
     GroupCapsReplace,
@@ -87,9 +87,14 @@ async def update_user_mode(
 
 
 @router.get("/users/{user_id}/mode/", response_model=UserModeStatus)
-async def get_user_mode(user_id: UUID, response: Response, session: SessionDep, payload: CurrentUserPayload):
+async def get_user_mode(
+    user_id: UUID, request: Request, response: Response, session: SessionDep, payload: CurrentUserPayload
+):
     response.headers["Cache-Control"] = "no-store"
-    return await mode_service.get_user_mode(session, actor_id=payload["sub"], user_id=user_id)
+    return await mode_service.get_user_mode(
+        session, actor_id=payload["sub"], user_id=user_id,
+        pilot_scope=available_pilot_scope(request.app, user_id),
+    )
 
 
 @router.get("/users/{user_id}/projects/{project_id}/access-preview/")

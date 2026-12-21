@@ -359,6 +359,7 @@ class UserMeResponse(UserResponse):
     permissions: list[str] = Field(default_factory=list)
     authz_mode: Literal["MANAGED"] | None = None
     policy_revision: int | None = None
+    managed_pilot_scope: Literal["project-read", "projects-boq"] | None = None
 
 
 #: Digit shapes a reader can ask for, as CLDR numbering systems, plus ``auto``

@@ -835,6 +835,7 @@ async def verify_email(
 @router.get("/me/", response_model=UserMeResponse)
 @router.get("/me", response_model=UserMeResponse, include_in_schema=False)
 async def get_me(
+    request: Request,
     response: Response,
     user_id: CurrentUserId,
     service: UserService = Depends(_get_service),
@@ -852,12 +853,18 @@ async def get_me(
 
     user = await service.get_user(uuid.UUID(user_id))
     revision = await managed_self_service_revision(service.session, user.id, user.role)
+    pilot_scope = None
+    if revision is not None:
+        from app.modules.n9_access_control.pilot import available_pilot_scope
+
+        pilot_scope = available_pilot_scope(request.app, user.id)
     response.headers["Cache-Control"] = "no-store"
     return UserMeResponse(
         **UserResponse.model_validate(user).model_dump(),
         permissions=[] if revision is not None else permission_registry.get_role_permissions(user.role),
         authz_mode="MANAGED" if revision is not None else None,
         policy_revision=revision,
+        managed_pilot_scope=pilot_scope,
     )
 
 

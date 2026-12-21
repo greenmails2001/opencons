@@ -36,9 +36,15 @@ PROJECT_BOQ = {
 }
 
 
+PILOT_CONTRACTS = {"project-read": PROJECT_READ, "projects-boq": PROJECT_BOQ}
+
+
+def _configured_scope() -> str:
+    return os.environ.get("N9_ACCESS_MANAGED_PILOT_SCOPE", "project-read")
+
+
 def _contracts():
-    scope = os.environ.get("N9_ACCESS_MANAGED_PILOT_SCOPE", "project-read")
-    return {"project-read": PROJECT_READ, "projects-boq": PROJECT_BOQ}.get(scope, {})
+    return PILOT_CONTRACTS.get(_configured_scope(), {})
 
 
 def pilot_user_allowed(user_id: UUID) -> bool:
@@ -71,3 +77,9 @@ def admits_pilot_operation(app: FastAPI, endpoint, method: str, user_id: UUID) -
         and pilot_user_allowed(user_id)
         and pilot_is_bound(app)
     )
+
+
+def available_pilot_scope(app: FastAPI, user_id: UUID) -> str | None:
+    if pilot_user_allowed(user_id) and pilot_is_bound(app):
+        return _configured_scope()
+    return None

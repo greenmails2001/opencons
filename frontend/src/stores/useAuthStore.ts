@@ -100,6 +100,7 @@ interface AuthState {
    */
   userRole: string | null;
   authzMode: 'MANAGED' | null;
+  managedPilotScope: 'project-read' | 'projects-boq' | null;
   authzStatus: 'checking' | 'ready' | 'unavailable';
   /**
    * Record a sign-in. Every open tab of this browser adopts it; a tab signed
@@ -308,6 +309,7 @@ export function createAuthStore(env: AuthTabEnv) {
         userFullName: null,
         userRole: null,
         authzMode: null,
+        managedPilotScope: null,
         authzStatus: 'ready',
       });
     };
@@ -339,6 +341,7 @@ export function createAuthStore(env: AuthTabEnv) {
         userEmail: email ?? (wasSignedIn ? s.userEmail : env.local().getItem(KEY_EMAIL)),
         userRole: decodeRoleFromToken(access) ?? s.userRole,
         authzMode: s.userId === decodeUserIdFromToken(access) ? s.authzMode : null,
+        managedPilotScope: s.userId === decodeUserIdFromToken(access) ? s.managedPilotScope : null,
         authzStatus: s.userId === decodeUserIdFromToken(access) ? s.authzStatus : 'checking',
         userFullName: wasSignedIn ? s.userFullName : env.local().getItem(KEY_FULL_NAME),
       });
@@ -472,6 +475,7 @@ export function createAuthStore(env: AuthTabEnv) {
       userFullName: null,
       userRole: null,
       authzMode: null,
+      managedPilotScope: null,
       authzStatus: 'ready',
 
       setTokens: (access, refresh, remember = false, email) => {
@@ -526,6 +530,7 @@ export function createAuthStore(env: AuthTabEnv) {
           userFullName: null,
           userRole: decodeRoleFromToken(access),
           authzMode: null,
+          managedPilotScope: null,
           authzStatus: 'checking',
         });
         env.channel?.post({ type: 'tokens', access, refresh, remember, email: email ?? null });
@@ -591,6 +596,7 @@ export function createAuthStore(env: AuthTabEnv) {
           // will overwrite with the authoritative DB value shortly after.
           userRole: decodeRoleFromToken(token),
           authzMode: null,
+          managedPilotScope: null,
           authzStatus: token ? 'checking' : 'ready',
         });
         if (!ask) return;
@@ -628,6 +634,7 @@ export function createAuthStore(env: AuthTabEnv) {
           const data = (await res.json()) as {
             role?: string;
             authz_mode?: 'MANAGED' | null;
+            managed_pilot_scope?: 'project-read' | 'projects-boq' | null;
             email?: string;
             full_name?: string;
           };
@@ -638,6 +645,10 @@ export function createAuthStore(env: AuthTabEnv) {
             set({
               userRole: data.role,
               authzMode: data.authz_mode === 'MANAGED' ? 'MANAGED' : null,
+              managedPilotScope: data.authz_mode === 'MANAGED'
+                && (data.managed_pilot_scope === 'project-read' || data.managed_pilot_scope === 'projects-boq')
+                ? data.managed_pilot_scope
+                : null,
               authzStatus: 'ready',
             });
           } else {
