@@ -20,7 +20,7 @@ Raw logs, image metadata, deployment details and test-account identifiers are re
 
 | Case | Status | Evidence |
 |---|---|---|
-| UI-01 | Partial | Native matrix and edit controls worked in browser. The packaged API separately rejected an Editor change, accepted a Native Admin change, reflected it in the Profile role ceiling, and restored the original value. Browser save remains open. |
+| UI-01 | Pass (packaged) | Native Admin changed the Projects read minimum from Viewer to Editor in the matrix, confirmed the change, and restored Viewer. Both PATCH requests returned 200 and the cells reflected the saved values. The earlier packaged API check refused the Editor mutation. |
 | UI-02 | Pass (packaged) | Native Module Access for Pilot Editor showed LEGACY with the compact preview table. projects.read was ALLOW for Pilot project and DENY_NATIVE for Other project. |
 | UI-03 | Pass (packaged) | Ticked Projects, verified no implicit permission, checked projects.read, saved the synthetic Profile and reopened it with the permission checked. |
 | UI-04 | Pass (packaged) | Searched projects.read, retained selected state, and found only the matching key. Disclosure remained expanded and disabled while searching. |
@@ -32,8 +32,8 @@ Raw logs, image metadata, deployment details and test-account identifiers are re
 | UI-10 | Pass (packaged) | Native Settings Light and Dark switched the Profile table surface and text. Both used Inter Variable. |
 | UI-11 | Pass (packaged) | On final packaged UI at 390px: document width 382px, dialog scroll/client 380px and four native levels present. Preview additionally measured all controls within the viewport; all four Projects levels fit (row x=19.75 to 362.25). Group card client and scroll width both 350px, buttons 26.25px. |
 | UI-12 | Pass (packaged) | Fixed WideModal registration order after the initial focus restoration failure. Verified Tab and Shift+Tab wrap, Escape closes, and focus returns to New profile on isolated port. See focus-restore-before.log and focus-restore-after.log (52 tests passed). |
-| FE-01 | Pass (targeted) | frontend-expanded-final.log and typecheck-final.log, exit 0. |
-| FE-02 | Pass | Rebuilt after focus fix, exit 0. Published isolated image tag opencons:n9-t42-final-ui. Container index SHA-256 matches the build. See final-ui-build.log and final-ui-index.sha256. |
+| FE-01 | Pass (targeted) | The current Managed browser revision passed 34 frontend tests and the N9-targeted incremental typecheck (exit 0). The full application typecheck hit the Node heap limit. |
+| FE-02 | Pass (packaged) | Vite build exited 0 for the Managed browser revision. The isolated container served exactly the built index and reported 262/262 modules loaded, a healthy database, and frontend assets available. |
 | BE-01 | Pass (suite) | Registry, ceiling and cap coverage passed in backend-regression.log. |
 | BE-02 | Pass (suite) | Group provenance and complete-grant evaluation passed in backend-regression.log. |
 | BE-03 | Pass (suite) | Revision, lifecycle and revocation coverage passed in backend-regression.log. |
@@ -48,7 +48,7 @@ Raw logs, image metadata, deployment details and test-account identifiers are re
 | DB-03 | Prior evidence | T40 verified owned PG dump/restore with fixture policies; T42 dry run passed. |
 | OPS-01 | Pass (pilot) | isolated pilot container at isolated port, digest in final-ui-image-id.txt. Verified health 262/262 modules, DB and frontend. Old pilot at isolated port, DEV and other UAT healthy. |
 | OPS-02 | Pass (pilot) | Initial container restart reproduced 261/262 loaded and required manual enable; regression failed before fix and 20 loader/state tests passed after. Replacement container loaded N9 on fresh boot from persisted native enablement. See restart-before.log, restart-after.log and acceptance-restart-verify.log. |
-| DOC-01 | Deferred | Re-record only after UI acceptance on the revised packaged artifact. |
+| DOC-01 | Partial | Three Vietnamese guides recorded from the accepted image cover enrollment, visible projects and BOQ, and Legacy recovery. Each has narration, translucent burned captions and a separate SRT. Final recordings for the wider configuration and administration flows are open. |
 
 Browser navigation succeeded after a retry. The final candidate at isolated port passed the focus and mobile reruns. Native matrix write, Managed serving and final documentation are open. All documentation/recordings from earlier revisions are historical. No new guide was recorded while the acceptance cases remain open.
 
@@ -76,3 +76,10 @@ Follow-up packaged browser run at isolated port used a temporary synthetic Profi
 - The fixture Editor signed in through the login form and saw one project at a 411 px viewport. The unauthorized project was absent. Project detail returned HTTP 200. BOQ returned HTTP 403 before the group received a Profile with BOQ read and returned HTTP 200 afterward. The native table displayed the newly created fixture BOQ.
 - Native Admin confirmed Restore Legacy mode in the browser and the panel returned to LEGACY. Both mode changes returned HTTP 200.
 - Frontend regression passed 34 tests. PostgreSQL admission and mode regression passed 21 tests. Browser used Vite with the isolated packaged backend and a restored synthetic pilot database. Full frontend build hit the configured Node heap limit during the first attempt. Packaged frontend verification, native matrix save in the browser and final guides are open.
+
+## Packaged Managed browser acceptance
+
+- Source revision `cd68ca57` built with Vite in 5m 13s. The initial build was killed by the host during rendering. The successful retry temporarily stopped two isolated N9 pilot web containers and restarted both afterward. The full application typecheck exhausted its Node heap at 8704 MiB. The N9-targeted incremental typecheck exited 0.
+- The release candidate ran with a restored synthetic PostgreSQL database. Health reported 262/262 modules loaded and a matching migration head. The served index matched the built file byte for byte.
+- Browser verified Legacy to Managed enrollment, one visible project, an omitted out-of-scope project, BOQ denial before a grant and a visible BOQ after a read Profile was assigned. Browser recovery returned the account to Legacy. Native Admin changed and restored the native matrix cell through the UI on the same disposable installation.
+- Three recorded Managed guides passed MP4 decoding with video and Vietnamese audio streams. Each has a matching separate SRT. Internal evidence includes the recordings and HTTP logs. Wider final guide coverage and pilot sign-off remain open.
