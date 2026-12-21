@@ -48,7 +48,7 @@ Raw logs, image metadata, deployment details and test-account identifiers are re
 | DB-03 | Prior evidence | T40 verified owned PG dump/restore with fixture policies; T42 dry run passed. |
 | OPS-01 | Pass (pilot) | isolated pilot container at isolated port, digest in final-ui-image-id.txt. Verified health 262/262 modules, DB and frontend. Old pilot at isolated port, DEV and other UAT healthy. |
 | OPS-02 | Pass (pilot) | Initial container restart reproduced 261/262 loaded and required manual enable; regression failed before fix and 20 loader/state tests passed after. Replacement container loaded N9 on fresh boot from persisted native enablement. See restart-before.log, restart-after.log and acceptance-restart-verify.log. |
-| DOC-01 | Partial | Three Vietnamese guides recorded from the accepted image cover enrollment, visible projects and BOQ, and Legacy recovery. Each has narration, translucent burned captions and a separate SRT. Final recordings for the wider configuration and administration flows are open. |
+| DOC-01 | Pass (scoped pilot guides) | Nine Vietnamese guides recorded from the accepted image cover configuration, effective access preview, Native Permissions Matrix, Managed reads and Legacy recovery. Each has narration, translucent captions and a separate SRT. |
 
 Browser navigation succeeded after a retry. The final candidate at isolated port passed the focus and mobile reruns. Native matrix write, Managed serving and final documentation are open. All documentation/recordings from earlier revisions are historical. No new guide was recorded while the acceptance cases remain open.
 
@@ -83,3 +83,7 @@ Follow-up packaged browser run at isolated port used a temporary synthetic Profi
 - The release candidate ran with a restored synthetic PostgreSQL database. Health reported 262/262 modules loaded and a matching migration head. The served index matched the built file byte for byte.
 - Browser verified Legacy to Managed enrollment, one visible project, an omitted out-of-scope project, BOQ denial before a grant and a visible BOQ after a read Profile was assigned. Browser recovery returned the account to Legacy. Native Admin changed and restored the native matrix cell through the UI on the same disposable installation.
 - Three recorded Managed guides passed MP4 decoding with video and Vietnamese audio streams. Each has a matching separate SRT. Internal evidence includes the recordings and HTTP logs. Wider final guide coverage and pilot sign-off remain open.
+
+## Administration guides on the packaged pilot
+
+Six additional guides cover Profile creation, live catalog search and Base Role ceiling, multiple Profile assignments and membership, per-Profile project scope, effective access preview, and native matrix change and restore. They use the same packaged image as the three Managed guides. All six MP4s decoded with audio and video, and separate Vietnamese SRT files are present. The recording Group and Profile were deactivated after verification and the fixture user remained in Legacy mode. The media and runtime logs are in the internal evidence.
