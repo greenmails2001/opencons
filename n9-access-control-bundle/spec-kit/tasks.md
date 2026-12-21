@@ -43,4 +43,4 @@ Initial attachment baseline: all NOT_STARTED. Execution state is recorded in thi
 | T39 | T33,T38,T24 | execute full adversarial matrix incl scope, API keys, admin, WS, jobs, direct paths | AUTH-01..31 fresh results/staging coverage (all required), no bypass | DONE |
 | T40 | T10,T39 | backup/restore, fresh/existing DB, runtime bootstrap/rollback no expansion | AUTH-21/25/29; restore actual test DB | DONE |
 | T41 | T40 | upstream upgrade/diff/registry+routes/schema/regression, CI scripts | AUTH-18/19/20/25; G6 security release evidence | DONE |
-| T42 | T41 | stage rollout/runbook, pilot with approved scope; production activation separate authorization | stage dry run and sign-off; nothing deployed without explicit consent | IN_PROGRESS |
+| T42 | T41 | stage rollout/runbook, pilot with approved scope; production activation separate authorization | stage dry run and sign-off; nothing deployed without explicit consent | DONE (approved synthetic DEV pilot) |
